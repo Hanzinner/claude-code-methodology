@@ -22,7 +22,11 @@ TOKEN = "".join(("1", "2", "3", ":", "x" * 6))   # built at run time: no literal
 P = F = 0
 
 STUBS = {   # written by Python, no shell heredoc: nothing in them is expanded at write time
-    "tg_reply.sh": '#!/bin/sh\nprintf "ARGS:%s\\n" "$*" >> "$LOGS/tg.log"\ncat >> "$LOGS/tg.log"\nprintf "\\n" >> "$LOGS/tg.log"\nexit "${TG_RC:-0}"\n',
+    # TG_SPOOL=stay: the letter lies in the outbox (the bot is down); =move: a stand-in bot takes it to sent/ after 1 s
+    "tg_reply.sh": ('#!/bin/sh\nprintf "ARGS:%s\\n" "$*" >> "$LOGS/tg.log"\ncat >> "$LOGS/tg.log"\nprintf "\\n" >> "$LOGS/tg.log"\n'
+                    'n="$CCM_TG_OUTBOX/9$$_1.json"\nif [ -n "$TG_SPOOL" ]; then printf "{}" > "$n"; fi\n'
+                    'if [ "$TG_SPOOL" = move ]; then mkdir -p "$CCM_TG_OUTBOX/sent"; (sleep 1; mv "$n" "$CCM_TG_OUTBOX/sent/") >/dev/null 2>&1 & fi\n'
+                    'exit "${TG_RC:-0}"\n'),
     "notify-send": '#!/bin/sh\nprintf "notify|%s|%s|%s|%s\\n" "$*" "$DBUS_SESSION_BUS_ADDRESS" "$WAYLAND_DISPLAY" "$DISPLAY" >> "$LOGS/desk.log"\nexit "${DESK_RC:-0}"\n',
     "osascript": '#!/bin/sh\nprintf "osa|%s|%s\\n" "$REMIND_TITLE" "$REMIND_TEXT" >> "$LOGS/desk.log"\n',
     "powershell.exe": '#!/bin/sh\nprintf "ps|%s\\n" "$REMIND_TEXT" >> "$LOGS/desk.log"\nexit "${PS_RC:-0}"\n',
@@ -32,6 +36,13 @@ STUBS = {   # written by Python, no shell heredoc: nothing in them is expanded a
     "post-bad.sh": '#!/bin/sh\necho busy >&2\nexit 7\n',
 }
 SRC = f"{R}/stub-src"; os.makedirs(SRC)
+# the system tools the scripts need, nothing else: a real notify-send / osascript / powershell here can't leak in
+SYS = f"{R}/sys"; os.makedirs(SYS)
+for t in ("sh", "bash", "cat", "head", "tail", "wc", "grep", "python3", "date", "chmod", "mv", "mkdir", "readlink", "dirname",
+          "basename", "sleep", "printf", "env", "tr", "sed", "cut", "rm", "ls"):
+    w = shutil.which(t, path="/usr/bin:/bin")
+    if w:
+        os.symlink(w, f"{SYS}/{t}")
 for n, body in STUBS.items():
     open(f"{SRC}/{n}", "w").write(body); os.chmod(f"{SRC}/{n}", 0o755)
 
@@ -58,19 +69,19 @@ def scenario(name, tools=(), bot=None, runtime=()):
 
 
 def run(s, *a, at=T0, tg=None, **env):
-    base = {"HOME": f"{R}/home", "PATH": f"{s}/bin:/usr/bin:/bin", "CCM_TEST": "1", "LOGS": LOGS, "AG": AG,
+    base = {"HOME": f"{R}/home", "PATH": f"{s}/bin:{SYS}", "CCM_TEST": "1", "LOGS": LOGS, "AG": AG,
             "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_AGENTS_DIR": AG, "REMIND_DIR": f"{s}/state",
             "REMIND_NOW": str(at), "REMIND_POST": f"{SRC}/post.sh", "REMIND_RESOLVE": f"{R}/no-such-resolver",
             "REMIND_TG_REPLY": tg or f"{SRC}/tg_reply.sh", "CCM_SECRETS_DIR": f"{s}/sec", "CCM_TG_OUTBOX": f"{s}/spool",
-            "XDG_RUNTIME_DIR": f"{s}/run", "REMIND_X11_DIR": f"{s}/x11", "CCM_HUMAN_NAME": "Sam"}
+            "XDG_RUNTIME_DIR": f"{s}/run", "REMIND_X11_DIR": f"{s}/x11", "CCM_HUMAN_NAME": "Sam", "REMIND_SPOOL_WAIT": "4"}
     r = subprocess.run([sys.executable, RM, *a], capture_output=True, text=True, env={**base, **env})
     return r.returncode, r.stdout + r.stderr
 
 
-def hook(s):
-    env = {"HOME": f"{R}/home", "PATH": f"{s}/bin:/usr/bin:/bin", "CCM_TEST": "1", "CLAUDE_METHODOLOGY_CONF": "/nonexistent",
+def hook(s, inp='{"session_id":"s1"}', **extra):
+    env = {**extra, "HOME": f"{R}/home", "PATH": f"{s}/bin:{SYS}", "CCM_TEST": "1", "CLAUDE_METHODOLOGY_CONF": "/nonexistent",
            "REMIND_DIR": f"{s}/state", "CCM_HUMAN_NAME": "Sam"}
-    r = subprocess.run(["bash", SURFACE], input='{"session_id":"s1"}', capture_output=True, text=True, env=env)
+    r = subprocess.run(["bash", SURFACE], input=inp, capture_output=True, text=True, env=env)
     return r.stdout + r.stderr
 
 
@@ -88,15 +99,16 @@ os.makedirs(f"{R}/home")
 s = scenario("bot", tools=("notify-send",), bot=BOT, runtime=("bus", "wayland-0"))
 rc, o = run(s, "Tester", "15m", "check the deploy")
 ok("bot configured -> the line says the phone", rc == 0 and "will arrive on your phone" in o and "Tester's inbox" in o, o)
-rc, o = run(s, "--fire", at=T0 + 930, REMIND_POST=f"{SRC}/post-bad.sh")
+rc, o = run(s, "--fire", at=T0 + 930, REMIND_POST=f"{SRC}/post-bad.sh", TG_SPOOL="move")
 ok("fire with the letter refused -> the phone got it once", tg_calls() == 1 and "ARGS:--reminder Tester" in open(f"{LOGS}/tg.log").read()
    and "check the deploy" in open(f"{LOGS}/tg.log").read(), open(f"{LOGS}/tg.log").read())
 ok("the phone worked -> no desktop notification", desk() == "", desk())
-run(s, "--fire", at=T0 + 990, REMIND_POST=f"{SRC}/post-bad.sh")
-rc, o = run(s, "--fire", at=T0 + 1050)
+run(s, "--fire", at=T0 + 990, REMIND_POST=f"{SRC}/post-bad.sh", TG_SPOOL="move")
+rc, o = run(s, "--fire", at=T0 + 1050, TG_SPOOL="move")
 ok("two retries later the letter lands; the phone still got it once", tg_calls() == 1 and inbox().count("check the deploy") == 1 and rc == 0, o)
 d = done(s)
-ok("the record says the phone worked", len(d) == 1 and d[0]["live"]["channel"] == "phone" and d[0]["live"]["tried"]["phone"] == "ok", d)
+ok("the record says the phone worked (the bot took it out of the outbox)", len(d) == 1 and d[0]["live"]["channel"] == "phone"
+   and d[0]["live"]["tried"]["phone"] == "ok" and d[0]["live"]["confirmed"] is True, d)
 ok("the log names the channel", "LIVE" in rlog(s) and "-> phone" in rlog(s), rlog(s))
 
 # 2. the env file without a token is not a configured bot
@@ -181,10 +193,65 @@ run(s, "--fire", at=T0 + 700, REMIND_POST=f"{SRC}/post-bad.sh")
 run(s, "--fire", at=T0 + 700 + 86500, REMIND_POST=f"{SRC}/post-bad.sh")
 ok("gave up after a day -> failed/ and shown at the next message", os.listdir(f"{s}/state/failed") and "never delivered" in hook(s))
 
+# 12. the bot is down: the letter just queued is still in the outbox after the wait -> "queued, not sent", the desktop too
+s = scenario("bot-down", tools=("notify-send",), bot=BOT, runtime=("bus", "wayland-0"))
+run(s, "Tester", "15m", "bot is down"); run(s, "--fire", at=T0 + 930, TG_SPOOL="stay", REMIND_SPOOL_WAIT="1")
+r0 = done(s)[0]["live"]
+ok("bot down -> phone 'queued, not sent', desktop shown, channel desktop", tg_calls() == 1 and "bot is down" in desk()
+   and r0["tried"]["phone"].startswith("queued, not sent") and r0["channel"] == "desktop", r0)
+
+# 13. the bot under its own account: the secrets dir is 0700 and someone else's -> still the phone
+if os.geteuid() != 0:
+    s = scenario("bot-own-account", bot=BOT)
+    os.chmod(f"{s}/sec", 0)
+    rc, o = run(s, "--me", "15m", "own account")
+    ok("secrets dir not searchable (the bot's own account) -> still configured: the phone", "will arrive on your phone" in o, o)
+    run(s, "--fire", at=T0 + 930, TG_SPOOL="move")
+    ok("... and the phone is used", tg_calls() == 1 and done(s)[0]["live"]["channel"] == "phone", done(s))
+    os.chmod(f"{s}/sec", 0o700)
+    s = scenario("bot-file-0", bot=BOT); os.chmod(f"{s}/sec/mobile-bot.env", 0)
+    ok("env file unreadable (0600 of the bot's account) -> the phone", "will arrive on your phone" in run(s, "--me", "15m", "x")[1])
+    os.chmod(f"{s}/sec/mobile-bot.env", 0o600)
+else:
+    ok("(running as root: the permission cases need an unprivileged user)", False, "run this test as a non-root user")
+s = scenario("bot-nofile")
+ok("no env file at all -> not the phone", "will arrive on your phone" not in run(s, "--me", "15m", "x")[1])
+
+# 14. REMIND_TG_REPLY="" switches the phone off even with the bot configured
+s = scenario("tg-off", bot=BOT)
+rc, o = run(s, "--me", "15m", "x", REMIND_TG_REPLY="")
+ok("REMIND_TG_REPLY empty -> not the phone", "will arrive on your phone" not in o and "next time you write here" in o, o)
+
+# 15. a machine session (a script's claude -p) does not take the reminder; the person's next prompt does
+s = scenario("machine")
+run(s, "--me", "15m", "for the person"); run(s, "--fire", at=T0 + 930)
+o1 = hook(s, CCM_MACHINE_SESSION="1")
+ok("CCM_MACHINE_SESSION=1 -> not shown, still pending", "for the person" not in o1 and len(os.listdir(f"{s}/state/show")) == 1, o1)
+o2 = hook(s, inp='{"session_id":"s2","prompt":"<task-notification>done</task-notification>"}')
+ok("a task notice as the prompt -> not shown, still pending", "for the person" not in o2 and len(os.listdir(f"{s}/state/show")) == 1, o2)
+o3 = hook(s)
+ok("then the person's prompt shows it", "for the person" in o3, o3)
+
+# 16. what is claimed: Linux notify-send is confirmed, macOS / Windows are best effort
+s = scenario("claim-linux", tools=("notify-send",), runtime=("bus", "wayland-0"))
+run(s, "--me", "15m", "linux shown"); run(s, "--fire", at=T0 + 930)
+ok("Linux notify-send rc 0 -> --show says it was shown on the screen", "(it was also shown on the screen)" in hook(s))
+s = scenario("claim-mac", tools=("osascript",))
+rc, o = run(s, "--me", "15m", "mac maybe", STUB_UNAME="Darwin")
+ok("macOS: the line says best effort, the next message is the promise", "should also pop up" in o and "best effort" in o
+   and "next time you write here" in o and "will show" not in o, o)
+run(s, "--fire", at=T0 + 930, STUB_UNAME="Darwin")
+lv = done(s)[0]["live"]; sh = hook(s)
+ok("macOS: recorded as not confirmable, --show claims nothing", lv["confirmed"] is False and "not confirmable" in lv["tried"]["desktop"]
+   and "mac maybe" in sh and "shown on the screen" not in sh, (lv, sh))
+s = scenario("claim-win", tools=("powershell.exe",))
+rc, o = run(s, "Tester", "15m", "win maybe", STUB_UNAME="MINGW64_NT-10.0")
+ok("Windows: best effort, the inbox letter is the promise", "should also pop up" in o and "Tester's inbox" in o, o)
+
 # 11. the real tg_reply.sh --reminder: a JSON the bot sends privately, no agent folder needed
 s = scenario("tg-real", bot=BOT)
 p = subprocess.run(["bash", TG_REAL, "--reminder"], input="call the bank", capture_output=True, text=True,
-                   env={"HOME": f"{R}/home", "PATH": "/usr/bin:/bin", "CLAUDE_METHODOLOGY_CONF": "/nonexistent",
+                   env={"HOME": f"{R}/home", "PATH": SYS, "CLAUDE_METHODOLOGY_CONF": "/nonexistent",
                         "CCM_TG_OUTBOX": f"{s}/spool", "CCM_AGENTS_DIR": AG})
 fs = [f for f in os.listdir(f"{s}/spool") if f.endswith(".json")]
 item = json.load(open(f"{s}/spool/{fs[0]}")) if fs else {}
@@ -194,7 +261,7 @@ p = subprocess.run(["bash", TG_REAL, "--reminder", "../x"], input="x", capture_o
                    env={"HOME": f"{R}/home", "PATH": "/usr/bin:/bin", "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_TG_OUTBOX": f"{s}/spool"})
 ok("tg_reply.sh --reminder with a path-like label -> refused", p.returncode == 2)
 # remind.py through the real tg_reply.sh
-run(s, "Tester", "15m", "through the real script", tg=TG_REAL); run(s, "--fire", at=T0 + 930, tg=TG_REAL)
+run(s, "Tester", "15m", "through the real script", tg=TG_REAL); run(s, "--fire", at=T0 + 930, tg=TG_REAL, REMIND_SPOOL_WAIT="1")
 items = [json.load(open(f"{s}/spool/{f}")) for f in os.listdir(f"{s}/spool") if f.endswith(".json")]
 ok("remind.py -> the real tg_reply.sh -> a reminder JSON labelled with the agent", any(i.get("agent") == "Tester" and i.get("kind") == "reminder"
    and i.get("text") == "through the real script" for i in items), items)

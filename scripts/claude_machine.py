@@ -10,6 +10,7 @@ What it does: adds --no-session-persistence and --output-format json (a caller's
 passes stdin through, prints only the answer text on stdout (as --output-format text would), and returns claude's rc
 (an answer with is_error -> rc 1). The label says who is calling: cross_review, consolidation...
 Log: $MACHINE_USAGE, default ~/.claude/machine-usage.jsonl. Binary: $CLAUDE_BIN (default `claude`).
+The child runs with CCM_MACHINE_SESSION=1: hooks that speak to the person (the time line, reminders) stay out of it.
 """
 import os
 import json, signal, subprocess, sys, time
@@ -44,7 +45,9 @@ def main():
         sys.exit(128 + n)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, fwd)
-    p = subprocess.Popen(cmd, stdin=sys.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # CCM_MACHINE_SESSION=1: the hooks know no person reads this session (no time line, no reminders shown into it)
+    p = subprocess.Popen(cmd, stdin=sys.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env={**os.environ, "CCM_MACHINE_SESSION": "1"})
     child.append(p)
     out, err = p.communicate()
     r = subprocess.CompletedProcess(cmd, p.returncode, out, err)

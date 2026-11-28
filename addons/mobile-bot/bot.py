@@ -481,7 +481,7 @@ async def maybe_rotate_session() -> None:
     proc = await asyncio.create_subprocess_exec(
         *claude_cmd(HANDOFF_PROMPT, sid, settings),
         cwd=CLAUDE_CWD, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        env=child_env(CLAUDE_CODE_ENTRYPOINT="claude-vscode", CLAUDE_MOBILE_BOT="1", **_gate_env()))
+        env=child_env(CLAUDE_CODE_ENTRYPOINT="claude-vscode", CLAUDE_MOBILE_BOT="1", CCM_MACHINE_SESSION="1", **_gate_env()))
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=300)
         text = json.loads(out.decode()).get("result", "") if proc.returncode == 0 else ""
@@ -1973,7 +1973,7 @@ async def cmd_usage(update: Update, context):
         cwd=CLAUDE_CWD,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=child_env(CLAUDE_CODE_ENTRYPOINT="claude-vscode", CLAUDE_MOBILE_BOT="1"),
+        env=child_env(CLAUDE_CODE_ENTRYPOINT="claude-vscode", CLAUDE_MOBILE_BOT="1", CCM_MACHINE_SESSION="1"),   # a quota ping, no person reads it
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)

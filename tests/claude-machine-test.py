@@ -12,6 +12,7 @@ FAKE = os.path.join(T, "fakeclaude")
 open(FAKE, "w").write('''#!/usr/bin/env python3
 import json, os, sys
 open(os.environ["FAKE_ARGS"], "w").write(" ".join(sys.argv[1:]) + "\\n" + sys.stdin.read())
+open(os.environ["FAKE_ARGS"] + ".env", "w").write(os.environ.get("CCM_MACHINE_SESSION", "unset"))
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "plain":
     print("not json at all"); sys.exit(3)
@@ -38,6 +39,7 @@ def run(*a, mode="ok", stdin="in"):
 r = run("tagA", "-p", "--output-format", "text", "hello")
 ok("1 stdout is only the answer text", r.stdout == "the answer\n" and r.returncode == 0, (r.stdout, r.stderr))
 a = open(ARGS).read()
+ok("1b the child runs with CCM_MACHINE_SESSION=1 (hooks: no person reads it, no reminders shown into it)", open(ARGS + ".env").read() == "1")
 ok("2 adds --no-session-persistence and json output, drops the caller's --output-format", "--no-session-persistence --output-format json" in a and "text" not in a.split("\n")[0], a)
 ok("3 stdin is passed through", a.split("\n", 1)[1].strip() == "in", a)
 rec = [json.loads(l) for l in open(LOG)]

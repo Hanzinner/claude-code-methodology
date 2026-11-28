@@ -86,7 +86,7 @@ with open(log_path, "a") as log:
                       "--strict-mcp-config", "--output-format", "text",
                       "--system-prompt", "You are a service alarm of the agent swarm. Make exactly one tool call, as asked."],
                      cwd="/tmp", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                     start_new_session=True, env={**os.environ, "HOME": home})
+                     start_new_session=True, env={**os.environ, "HOME": home, "CCM_MACHINE_SESSION": "1"})
 print(f"WAKE: waking tab \"{found.get('name')}\"")
 PY
 }

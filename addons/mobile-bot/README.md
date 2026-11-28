@@ -107,10 +107,11 @@ next write moves it. The gate treats `CCM_SECRETS_DIR` as a secret zone. The bot
 ## Reminders on the phone
 
 `scripts/remind.py` sends a reminder here at its time when the bot is configured (the env file with a token and an
-allowed user, `tg_reply.sh` installed, the outbox spool writable — `setup-mobile-bot.sh --with-swarm` creates it):
+allowed user — a secrets dir the person's account may not open, because the bot runs under its own, counts —
+`tg_reply.sh` installed, the outbox spool writable; `setup-mobile-bot.sh --with-swarm` creates it):
 `tg_reply.sh --reminder [<agent>]` queues it, the bot sends it to the private chat with a "⏰ Reminder" header. A
-reply to it is not routed to an agent. If the outbox holds letters older than 5 minutes, the bot looks stopped and the
-reminder is also shown as a desktop notification.
+reply to it is not routed to an agent. It counts as sent only when the bot takes it out of the outbox within 20 s;
+still there (or older letters wait there), the bot is down and the reminder goes to the desktop as well.
 
 ## Swarm integration (optional, `--with-swarm`)
 

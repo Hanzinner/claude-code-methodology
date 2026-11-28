@@ -39,8 +39,12 @@ fi
 
 # 3. scripts/remind.py --fire puts a fired reminder with no agent (remind.py --me), or one whose letter failed for a
 # day, into <reminders>/show/. Printed once, at the first prompt in any session ("⏰ Reminder (was due …): …").
+# Not in a machine session (a script's `claude -p`: CCM_MACHINE_SESSION=1, or a task notice as the prompt): no person
+# reads that context, and the reminder would be marked shown there and never reach them.
 remind="$(dirname "$(readlink -f "$0")")/../scripts/remind.py"
-[[ -f "$remind" ]] && python3 "$remind" --show 2>/dev/null
+if [[ -f "$remind" && -z "${CCM_MACHINE_SESSION:-}" ]] && ! printf '%s' "$input" | grep -qE 'task-notification|SYSTEM NOTIFICATION'; then
+    python3 "$remind" --show 2>/dev/null
+fi
 
 log="$HOME/.claude/hook-errors.log"
 seen="$HOME/.claude/cache/hook-errors.seen"

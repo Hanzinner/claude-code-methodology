@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """remind: set -> at its time a letter in the addressee's inbox (a stub mail script in a sandbox agents dir); downtime ->
 a "late" note; the mail script refuses -> retry; cancel; bad time/addressee -> refusal. RM=<path> tests another copy.
-Sandbox: temp HOME, no config file, CCM_* env into the temp dir; no network, nothing outside the temp dir."""
+Sandbox: temp HOME, no config file, CCM_* env into the temp dir; no network, nothing outside the temp dir. No live
+channel can fire: REMIND_LIVE=0, a uname stand-in says Linux, no display / session bus, the bot's secrets and outbox in
+the temp dir, tg_reply.sh off (the delivery itself: remind-delivery-test.py)."""
 import json, os, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -18,7 +20,11 @@ t = open(p, encoding="utf-8").read().replace("## New\\n", "## New\\n\\n- [ ] " +
 open(p, "w", encoding="utf-8").write(t)
 """)
 os.chmod(POSTSTUB, 0o755)
-T0 = int(time.mktime((2026, 10, 7, 10, 0, 0, 0, 0, -1)))
+os.makedirs(f"{R}/bin"); open(f"{R}/bin/uname", "w").write("#!/bin/sh\necho Linux\n"); os.chmod(f"{R}/bin/uname", 0o755)
+QUIET = {"REMIND_LIVE": "0", "REMIND_TG_REPLY": "", "CCM_SECRETS_DIR": f"{R}/no-secrets", "CCM_TG_OUTBOX": f"{R}/no-outbox",
+         "XDG_RUNTIME_DIR": f"{R}/no-runtime", "REMIND_X11_DIR": f"{R}/no-x11", "PATH": f"{R}/bin:" + os.environ.get("PATH", "/usr/bin:/bin")}
+NOGUI = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")
+T0 =int(time.mktime((2026, 10, 7, 10, 0, 0, 0, 0, -1)))
 P = F = 0
 
 
@@ -29,7 +35,7 @@ def ok(n, c, o=""):
 
 
 def run(*a, at=T0, **env):
-    base = {**os.environ, "HOME": R, "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_AGENTS_DIR": AG, "REMIND_DIR": D,
+    base = {**{k: v for k, v in os.environ.items() if k not in NOGUI}, **QUIET, "HOME": R, "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_AGENTS_DIR": AG, "REMIND_DIR": D,
             "REMIND_NOW": str(at), "REMIND_POST": POSTSTUB, "REMIND_RESOLVE": f"{R}/no-such-resolver"}
     r = subprocess.run([sys.executable, RM, *a], capture_output=True, text=True, env={**base, **env})
     return r.returncode, r.stdout + r.stderr
@@ -48,6 +54,9 @@ rc, _ = run("--fire", at=T0 + 930)
 ok("the time has come -> a letter under \"New\", the file in done/", rc == 0 and "⏰ **Reminder**" in inbox() and "check the deploy" in inbox()
    and not files() and len(files("done")) == 1, inbox())
 ok("an on-time letter has no \"late\"", "late by" not in inbox())
+rec = json.load(open(f"{D}/done/{files('done')[0]}"))
+ok("hermetic: no live channel was tried (phone and desktop off)", rec["live"]["channel"] is None
+   and all(v.startswith("skipped: live channels off") for v in rec["live"]["tried"].values()), rec)
 run("--fire", at=T0 + 990)
 ok("a second --fire doesn't duplicate the letter", inbox().count("check the deploy") == 1)
 

@@ -9,10 +9,13 @@
   remind.py --fire                    cron, every minute: everything whose time has come is delivered
   remind.py --show                    UserPromptSubmit (surface-flags.sh): print the fired --me reminders, once
 
-At its time a reminder goes to the first live channel that works: the phone bot (the mobile-bot add-on: its env file
-in CCM_SECRETS_DIR with a token and an allowed user, its outbox spool, tg_reply.sh), else a desktop notification on this
+At its time a reminder goes to the first live channel that works: the phone bot (the mobile-bot add-on: tg_reply.sh,
+a writable outbox spool, and its env file in CCM_SECRETS_DIR with a token and an allowed user; a secrets dir or file
+this account may not see, because the bot runs under its own account, counts), else a desktop notification on this
 machine (Linux notify-send when a graphical session is reachable, macOS osascript, Windows a PowerShell toast or msg).
-A channel that is not there is skipped. Always as well: a letter in the agent's inbox, or for --me a file in
+A channel that is not there is skipped. The phone counts as reached only when the bot takes the letter out of its
+outbox within REMIND_SPOOL_WAIT s (20); still there = the bot is down, and the desktop is tried too. On macOS and
+Windows rc 0 does not prove the notification was shown: there it is best effort and is never claimed. Always as well: a letter in the agent's inbox, or for --me a file in
 <reminders>/show/ printed at the person's next message. Which channel worked and why the others did not goes into the
 reminder's record (done/) and the log. A live send happens once per reminder (marked before it is tried), so the
 per-minute retries of a refused letter never repeat it. Setting one prints where it will arrive, judged from what is
@@ -44,12 +47,14 @@ D = os.environ.get("REMIND_DIR") or conf("CCM_REMINDERS_DIR", "") or os.path.joi
 POST = os.environ.get("REMIND_POST", f"{HERE}/inbox_post.sh")
 RESOLVE = os.environ.get("REMIND_RESOLVE", f"{HERE}/inbox_resolve.sh")
 LOG = os.environ.get("REMIND_LOG", f"{D}/remind.log")
-TG_REPLY = os.environ.get("REMIND_TG_REPLY") or next(
+TG_REPLY = os.environ["REMIND_TG_REPLY"] if "REMIND_TG_REPLY" in os.environ else next(   # "" = no phone
     (c for c in (os.path.join(HERE, "..", "mobile-bot", "scripts", "tg_reply.sh"),            # installed
                  os.path.join(HERE, "..", "addons", "mobile-bot", "scripts", "tg_reply.sh"))   # the repo
      if os.path.isfile(c)), "")
 GIVE_UP = 86400
 STALE_SPOOL = 300          # outbox letters older than this and still unsent = the bot is not sending (it sends every ~5 s)
+SPOOL_WAIT = float(os.environ.get("REMIND_SPOOL_WAIT") or 20)   # how long the bot gets to pick up the reminder just queued
+LIVE = os.environ.get("REMIND_LIVE", "1") != "0"                # 0 = no phone, no desktop (tests that check only the letters)
 SPOOL_NAME = re.compile(r"^\d+_\d+\.json$")
 REL = re.compile(r"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$")
 HM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
@@ -183,14 +188,23 @@ def _spool():
 
 
 def phone_status():
-    """-> (ready, why not). Configured = the bot's env file exists with a token and an allowed user (checked by key
-    name, no value is printed; a file this account may not read — 0600, the bot's own account — counts), tg_reply.sh
-    is installed and the outbox spool is writable."""
+    """-> (ready, why not). Configured = tg_reply.sh is installed, the outbox spool is writable, and the bot's env file
+    has a token and an allowed user (checked by key name, no value is printed). An env file this account may not see
+    (the bot under its own account: the secrets dir 0700 or the file 0600, owned by the bot) counts as there; the
+    tg_reply.sh and spool checks decide then."""
+    if not LIVE:
+        return False, "live channels off (REMIND_LIVE=0)"
     env = os.path.join(conf("CCM_SECRETS_DIR", "") or os.path.join(os.path.expanduser("~"), ".config", "claude-secrets"),
                        "mobile-bot.env")
-    if not os.path.isfile(env):
+    try:
+        os.stat(env)
+    except PermissionError:
+        env = None
+    except OSError:
         return False, "no phone bot (its env file is not there)"
     try:
+        if env is None:
+            raise PermissionError
         keys = {}
         with open(env, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -222,6 +236,24 @@ def spool_stale():
     return n
 
 
+def spool_names():
+    try:
+        return {f for f in os.listdir(_spool()) if SPOOL_NAME.match(f)}
+    except OSError:
+        return set()
+
+
+def spool_wait(new):
+    """-> the letters of `new` still in the spool root after SPOOL_WAIT s. The bot moves a sent letter to sent/ (every
+    ~5 s): one still lying there = the bot is not running, so "queued" is not "sent"."""
+    end = time.monotonic() + SPOOL_WAIT
+    left = {f for f in new if os.path.exists(os.path.join(_spool(), f))}
+    while left and time.monotonic() < end:
+        time.sleep(0.5)
+        left = {f for f in left if os.path.exists(os.path.join(_spool(), f))}
+    return left
+
+
 def uname():
     u = shutil.which("uname")
     if u:
@@ -237,7 +269,11 @@ def uname():
 def desktop_status():
     """-> (kind, extra env, why not); kind: linux | mac | win | None. Cron has no DISPLAY and no session bus address:
     on Linux both are found the documented way (the bus at $XDG_RUNTIME_DIR/bus, default /run/user/<uid>/bus; a
-    wayland-N socket there, or an X socket in /tmp/.X11-unix). None of them = no graphical session = skipped."""
+    wayland-N socket there, or an X socket in /tmp/.X11-unix). None of them = no graphical session = skipped.
+    Only notify-send's rc 0 is a confirmation (the notification server took it); on macOS and Windows rc 0 is not
+    (notifications from scripts may be off, cron/Task Scheduler may run outside the desktop session): best effort."""
+    if not LIVE:
+        return None, {}, "live channels off (REMIND_LIVE=0)"
     sysname = uname()
     if sysname == "Darwin":
         return ("mac", {}, "") if shutil.which("osascript") else (None, {}, "osascript not found")
@@ -293,31 +329,38 @@ def desktop_send(kind, extra, title, text):
 
 
 def deliver_live(r, t):
-    """the phone, else the desktop -> {"ts", "channel" (None = no live channel worked), "tried": {name: "ok" | "skipped: …" | "failed: …"}}"""
+    """the phone, else the desktop -> {"ts", "channel" (None = no live channel worked), "confirmed" (it really reached
+    the person: the bot took it from the outbox / notify-send rc 0), "tried": {name: "ok" | "sent, not confirmable" |
+    "skipped: …" | "failed: …" | "queued, not sent: …"}}"""
     late = t - r["due"]
     text = r["text"] + (f"\n(it was due {fmt(r['due'])}; late by {span(late)})" if late > 300 else "")
-    tried, channel = {}, None
+    tried, channel, confirmed = {}, None, False
     ready, why = phone_status()
     if ready:
+        stale, before = spool_stale(), spool_names()
         rc, err = _run(sh_argv() + [TG_REPLY, "--reminder", r.get("agent") or ""], stdin=text, timeout=60)
-        stale = spool_stale() if rc == 0 else 0
         if rc != 0:
             tried["phone"] = f"failed: rc={rc} {err}"
         elif stale:
-            tried["phone"] = f"queued, but {stale} older letter(s) wait unsent in the outbox: the bot looks stopped"
+            tried["phone"] = f"queued, not sent: {stale} older letter(s) wait unsent in the outbox, the bot looks stopped"
+        elif spool_wait(spool_names() - before):
+            tried["phone"] = f"queued, not sent: the bot did not pick it up within {SPOOL_WAIT:.0f} s (not running?)"
         else:
-            tried["phone"] = "ok"; channel = "phone"
+            tried["phone"] = "ok"; channel = "phone"; confirmed = True
     else:
         tried["phone"] = f"skipped: {why}"
     if channel is None:
         kind, extra, why = desktop_status()
         if kind:
             rc, err = desktop_send(kind, extra, "⏰ Reminder" + (f" · {r['agent']}" if r.get("agent") else ""), text)
-            tried["desktop"] = "ok" if rc == 0 else f"failed: rc={rc} {err}"
-            channel = "desktop" if rc == 0 else None
+            if rc == 0:
+                channel, confirmed = "desktop", kind == "linux"
+                tried["desktop"] = "ok" if confirmed else f"sent, not confirmable ({kind}: rc 0 does not mean it was shown)"
+            else:
+                tried["desktop"] = f"failed: rc={rc} {err}"
         else:
             tried["desktop"] = f"skipped: {why}"
-    return {"ts": t, "channel": channel, "tried": tried}
+    return {"ts": t, "channel": channel, "confirmed": confirmed, "tried": tried}
 
 
 def where(agent):
@@ -326,8 +369,13 @@ def where(agent):
              else "and you'll also see it the next time you write here")
     if phone_status()[0]:
         return f"It will arrive on your phone (the Telegram bot) {later}."
-    if desktop_status()[0]:
+    kind = desktop_status()[0]
+    if kind == "linux":
         return f"It will show on this computer's screen (a desktop notification) {later}."
+    if kind:      # macOS / Windows: rc 0 is not proof it was shown; the next message is the promise there
+        return (f"It should also pop up on this computer's screen (best effort, not confirmable here); for sure: "
+                + (f"a letter in {agent}'s inbox, seen the next time you write to {agent}." if agent
+                   else "you'll see it the next time you write here."))
     return ("No phone bot and no desktop notifications on this machine: you'll see it the next time you write "
             + (f"to {agent}." if agent else "here."))
 
@@ -335,8 +383,9 @@ def where(agent):
 def to_show(r):
     """-> <reminders>/show/: printed once at the person's next message in any chat (remind.py --show)"""
     os.makedirs(f"{D}/show", exist_ok=True)
+    lv = r.get("live") or {}
     body = {"id": r["id"], "due": r["due"], "text": r["text"], "agent": r.get("agent") or "",
-            "channel": (r.get("live") or {}).get("channel")}
+            "channel": lv.get("channel") if lv.get("confirmed") else None}   # claimed at --show only when confirmed
     dst = f"{D}/show/{os.path.basename(r['_file'])}"
     with open(dst + ".tmp", "w", encoding="utf-8") as f:
         json.dump(body, f, ensure_ascii=False)
