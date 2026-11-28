@@ -2590,7 +2590,13 @@ async def _outbox_flush(bot) -> None:
             _replace(f, TG_OUTBOX / "bad" / f.name)
             continue
         own = bool(item.get("self"))   # the bot's own reply that did not arrive in time: a reply to it is not for an agent
-        head = "📨 <b>a reply that did not arrive earlier</b>\n\n" if own else f"📨 <b>from {html.escape(agent)}</b>\n\n"
+        rem = item.get("kind") == "reminder"   # scripts/remind.py at a reminder's time (tg_reply.sh --reminder): private chat, not routed
+        if rem:
+            head = "⏰ <b>Reminder</b>" + (f" · {html.escape(agent)}" if agent else "") + "\n\n"
+            plain_head = "⏰ Reminder" + (f" · {agent}" if agent else "") + "\n\n"
+        else:
+            head = "📨 <b>a reply that did not arrive earlier</b>\n\n" if own else f"📨 <b>from {html.escape(agent)}</b>\n\n"
+            plain_head = f"📨 from {agent}\n\n"
         chunks = md_chunks(text)
         if not chunks:   # no visible text (tg_reply.sh and Python see "blank" differently) - not "sent"
             log.warning("outbox: %s - a letter without visible text -> bad/", f.name)
@@ -2600,7 +2606,7 @@ async def _outbox_flush(bot) -> None:
         # middle of a long letter does not send it again from the first piece.
         done = set(item.get("done") or [])   # {"<uid>:<piece>"} - not a position: survives a change of ALLOWED
         sent = []
-        thread = None if own or item.get("private") else await _topic_for(bot, agent)
+        thread = None if own or rem or item.get("private") else await _topic_for(bot, agent)
         targets = [_group_id()] if thread else sorted(ALLOWED)   # the agent has a topic - there, else the private chat
         topic_dead = False
         if thread:
@@ -2617,9 +2623,9 @@ async def _outbox_flush(bot) -> None:
                                                        message_thread_id=thread)
                         except BadRequest as e:
                             log.warning("outbox HTML parse failed (%s) - plain", e)
-                            m = await bot.send_message(uid, (f"📨 from {agent}\n\n" if head and i == 0 else "") + chunk,
+                            m = await bot.send_message(uid, (plain_head if head and i == 0 else "") + chunk,
                                                        message_thread_id=thread)
-                        if not own:
+                        if not (own or rem):
                             sent.append((f"{uid}:{m.message_id}", agent))
                     except TelegramError as e:
                         if _transient(e):
@@ -2652,7 +2658,7 @@ async def _outbox_flush(bot) -> None:
             continue
         _map_add(sent)
         _replace(f, TG_OUTBOX / "sent" / f.name)
-        log.info("outbox: %s -> Telegram (%s)", agent, "own reply" if own else f"{len(sent)} msg")
+        log.info("outbox: %s -> Telegram (%s)", agent, "own reply" if own else "reminder" if rem else f"{len(sent)} msg")
 
 
 async def _outbox_loop(app: Application) -> None:

@@ -49,7 +49,7 @@ Scripts of the swarm. Agent names are folder names under `CCM_AGENTS_DIR`; proje
 
 | Script | Action |
 |--------|--------|
-| `remind.py <agent> <when> <text>` | A reminder as a letter in the agent's inbox (`15m`, `2h`, `18:30`, a date). `--list`, `--cancel <id>`, `--fire` (cron, every minute; the installer adds the line). Survives reboots; late ones are marked. |
+| `remind.py <agent> <when> <text>` | A reminder (`15m`, `2h`, `18:30`, a date) that at its time goes to the person: the phone bot if it is configured (`mobile-bot.env` with a token and an allowed user, the outbox spool), else a desktop notification (Linux `notify-send` with a reachable graphical session, macOS `osascript`, Windows a PowerShell toast or `msg`); and always a letter in the agent's inbox. `--me <when> <text>`: no agent, shown at the next message in any chat (`--show`, called by `surface-flags.sh`). Setting one prints where it will arrive. The live send happens once per reminder; which channel worked is in `done/` and `remind.log`. `--list`, `--cancel <id>`, `--fire` (cron, every minute; the installer adds the line). Survives reboots; late ones are marked. |
 | `claim.sh acquire\|check\|release <key>` | The one lock for the swarm, always with a TTL (default 30 min) and an owner, so a dead process cannot deadlock the rest. `flock`, or a mkdir lock without it (`lib/ccm_lock.sh`). |
 
 ### Blockers and stories

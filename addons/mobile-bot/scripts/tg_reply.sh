@@ -5,6 +5,8 @@
 # The agent does NOT get the bot token: it drops a JSON file into the outbox spool (CCM_TG_OUTBOX); the bot
 # picks it up every ~5 s, sends it with the header "📨 from <agent>" (into the agent's topic if there is a
 # group) and moves it to sent/. The human replies to that message -> a letter lands in this agent's inbox again.
+# tg_reply.sh --reminder [<label>]: scripts/remind.py at a reminder's time - the bot sends it to the private chat with
+# a "⏰ Reminder" header (the label, an agent name or empty, is only shown); no agent folder is required.
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 for rel in ../../lib ../../../lib ../lib; do   # installed: <install dir>/mobile-bot/scripts; in the repo: addons/mobile-bot/scripts
@@ -13,12 +15,20 @@ done
 SPOOL="${CCM_TG_OUTBOX:-/var/spool/ccm-tg-outbox}"
 AGENTS="${CCM_AGENTS_DIR:-$HOME/claude-projects/Agents}"
 
-[[ $# -eq 1 ]] || { echo "usage: tg_reply.sh <agent>   (the text is on stdin)" >&2; exit 2; }
-a="$1"
-case "$a" in ""|.*|-*|*/*|*\\*|*..*) echo "tg_reply: invalid agent name: '$a'" >&2; exit 2 ;; esac
-compgen -G "$AGENTS/$a/briefing.md" >/dev/null || compgen -G "$AGENTS/[!_]*/$a/briefing.md" >/dev/null \
-  || compgen -G "$AGENTS/$a/inbox.md" >/dev/null \
-  || { echo "tg_reply: no agent '$a' (the exact folder name from the agents dir)" >&2; exit 2; }
+kind=""
+if [[ "${1:-}" == "--reminder" ]]; then kind=reminder; shift; fi
+if [[ -n "$kind" ]]; then
+  [[ $# -le 1 ]] || { echo "usage: tg_reply.sh --reminder [<label>]   (the text is on stdin)" >&2; exit 2; }
+  a="${1:-}"
+  case "$a" in .*|-*|*/*|*\\*|*..*|*[[:cntrl:]]*) echo "tg_reply: invalid label: '$a'" >&2; exit 2 ;; esac
+else
+  [[ $# -eq 1 ]] || { echo "usage: tg_reply.sh <agent>   (the text is on stdin)" >&2; exit 2; }
+  a="$1"
+  case "$a" in ""|.*|-*|*/*|*\\*|*..*) echo "tg_reply: invalid agent name: '$a'" >&2; exit 2 ;; esac
+  compgen -G "$AGENTS/$a/briefing.md" >/dev/null || compgen -G "$AGENTS/[!_]*/$a/briefing.md" >/dev/null \
+    || compgen -G "$AGENTS/$a/inbox.md" >/dev/null \
+    || { echo "tg_reply: no agent '$a' (the exact folder name from the agents dir)" >&2; exit 2; }
+fi
 [[ -d "$SPOOL" && -w "$SPOOL" ]] || { echo "tg_reply: the outbox $SPOOL does not exist or is not writable (run setup-mobile-bot.sh --with-swarm)" >&2; exit 2; }
 
 raw=$(head -c 20001)
@@ -31,7 +41,7 @@ fi
 
 name="$(date +%s%N)_$$"
 tmp="$SPOOL/.$name.tmp"
-A="$a" T="$raw" python3 -c 'import json,os,sys,time; json.dump({"agent":os.environ["A"],"text":os.environ["T"],"ts":int(time.time())}, sys.stdout, ensure_ascii=False)' > "$tmp"
+A="$a" T="$raw" K="$kind" python3 -c 'import json,os,sys,time; d={"agent":os.environ["A"],"text":os.environ["T"],"ts":int(time.time())}; d.update({"kind":os.environ["K"],"private":True} if os.environ["K"] else {}); json.dump(d, sys.stdout, ensure_ascii=False)' > "$tmp"
 chmod 0644 "$tmp"
 mv -- "$tmp" "$SPOOL/$name.json"
 echo "tg_reply: ✅ queued for Telegram (the bot sends within ~5 s)"

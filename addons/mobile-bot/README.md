@@ -46,7 +46,7 @@ addons/mobile-bot/
 │   └── ccm-bot-blocker.template   #   clear a project blocker by the human's word
 ├── scripts/
 │   ├── osm-nearby.sh, osm_nearby.py   # OSM Overpass nearby search
-│   ├── tg_reply.sh                    # an agent answers the human in the bot chat
+│   ├── tg_reply.sh                    # an agent answers the human in the bot chat (--reminder: remind.py at its time)
 │   └── mobile_gate_check.sh           # supervisor check: the safety gate really blocks
 └── tests/                         # test_restrict, test_core, test_queue, test_rotate, test_topics, test_helpers, test_startup
 ```
@@ -103,6 +103,14 @@ next write moves it. The gate treats `CCM_SECRETS_DIR` as a secret zone. The bot
   a reply (warm cache); the next message starts a new session seeded with it. Summaries live in `MOBILE_BOT_HANDOFF_DIR`
   (0700) - the gist of private conversations, keep it out of git. `/reset` starts clean, without a summary.
 - **Plain error texts** for login / quota / network / lost-session failures instead of a raw traceback.
+
+## Reminders on the phone
+
+`scripts/remind.py` sends a reminder here at its time when the bot is configured (the env file with a token and an
+allowed user, `tg_reply.sh` installed, the outbox spool writable — `setup-mobile-bot.sh --with-swarm` creates it):
+`tg_reply.sh --reminder [<agent>]` queues it, the bot sends it to the private chat with a "⏰ Reminder" header. A
+reply to it is not routed to an agent. If the outbox holds letters older than 5 minutes, the bot looks stopped and the
+reminder is also shown as a desktop notification.
 
 ## Swarm integration (optional, `--with-swarm`)
 

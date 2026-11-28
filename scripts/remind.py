@@ -1,24 +1,34 @@
 #!/usr/bin/env python3
-"""remind — a reminder to an agent as a letter in its inbox ("remind me at <time>"): the human can tell an agent to set
-a reminder, and when the timer runs out a letter lands in the agent's inbox.
+"""remind — a reminder that reaches the person at its time ("remind me at <time>"), and a letter in an agent's inbox.
 
-  remind.py <agent> <when> <text>     set one. <when>: 15m | 2h | 3d | 1h30m | 18:30 (today; already past — tomorrow)
-                                      | "2026-10-09 10:00" | anything GNU `date -d` understands ("tomorrow 09:00")
+  remind.py <agent> <when> <text>     set one for an agent. <when>: 15m | 2h | 3d | 1h30m | 18:30 (today; already past —
+                                      tomorrow) | "2026-10-09 10:00" | anything GNU `date -d` understands ("tomorrow 09:00")
+  remind.py --me <when> <text>        set one for the person, with no named agent: shown at their next message in any chat
   remind.py --list [agent]            what is pending
   remind.py --cancel <id>             cancel (the file goes to done/ with a mark)
-  remind.py --fire                    cron, every minute: everything whose time has come -> inbox_post to the addressee
+  remind.py --fire                    cron, every minute: everything whose time has come is delivered
+  remind.py --show                    UserPromptSubmit (surface-flags.sh): print the fired --me reminders, once
+
+At its time a reminder goes to the first live channel that works: the phone bot (the mobile-bot add-on: its env file
+in CCM_SECRETS_DIR with a token and an allowed user, its outbox spool, tg_reply.sh), else a desktop notification on this
+machine (Linux notify-send when a graphical session is reachable, macOS osascript, Windows a PowerShell toast or msg).
+A channel that is not there is skipped. Always as well: a letter in the agent's inbox, or for --me a file in
+<reminders>/show/ printed at the person's next message. Which channel worked and why the others did not goes into the
+reminder's record (done/) and the log. A live send happens once per reminder (marked before it is tried), so the
+per-minute retries of a refused letter never repeat it. Setting one prints where it will arrive, judged from what is
+configured now.
 
 A reminder is a file in the reminders dir (config CCM_REMINDERS_DIR, default ~/.claude/reminders) — it survives a
-reboot and a session compaction; the agent may remember nothing. If the machine was off at the time, the letter arrives
-in the first minute after start, with a note "late". A letter that could not be delivered (the mail script refused)
-stays as a file, the next minute tries again; after a day of failures it goes to failed/ and a line to the log.
-The letter only LANDS in the inbox: the tab wakes by itself only if a live alarm inbox_wait.sh is running in it;
-otherwise the agent sees the letter when the human writes in it.
+reboot and a session compaction; the agent may remember nothing. If the machine was off at the time, it goes in the
+first minute after start, with a note "late". A letter that could not be delivered (the mail script refused)
+stays as a file, the next minute tries again; after a day of failures it goes to failed/, a line to the log, and the
+reminder to show/ (the person still sees it at the next message).
+The letter only LANDS in the inbox: the tab wakes by itself only if a live alarm inbox_wait.sh is running in it.
 
 Cron (user crontab):  * * * * * python3 <install dir>/scripts/remind.py --fire >/dev/null 2>&1
 The addressee is a folder name under the agents dir (config CCM_AGENTS_DIR); scripts/inbox_resolve.sh is used when
 it is installed next to this file, otherwise the same lookup is done here. Delivery goes through scripts/inbox_post.sh."""
-import json, os, re, subprocess, sys, time
+import glob, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
@@ -34,7 +44,13 @@ D = os.environ.get("REMIND_DIR") or conf("CCM_REMINDERS_DIR", "") or os.path.joi
 POST = os.environ.get("REMIND_POST", f"{HERE}/inbox_post.sh")
 RESOLVE = os.environ.get("REMIND_RESOLVE", f"{HERE}/inbox_resolve.sh")
 LOG = os.environ.get("REMIND_LOG", f"{D}/remind.log")
+TG_REPLY = os.environ.get("REMIND_TG_REPLY") or next(
+    (c for c in (os.path.join(HERE, "..", "mobile-bot", "scripts", "tg_reply.sh"),            # installed
+                 os.path.join(HERE, "..", "addons", "mobile-bot", "scripts", "tg_reply.sh"))   # the repo
+     if os.path.isfile(c)), "")
 GIVE_UP = 86400
+STALE_SPOOL = 300          # outbox letters older than this and still unsent = the bot is not sending (it sends every ~5 s)
+SPOOL_NAME = re.compile(r"^\d+_\d+\.json$")
 REL = re.compile(r"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$")
 HM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -120,6 +136,15 @@ def move(r, sub, **extra):
         pass
 
 
+def save(r, **extra):
+    """rewrite the pending reminder's own file with extra fields (atomic)"""
+    body = {k: v for k, v in r.items() if k != "_file"}; body.update(extra)
+    with open(r["_file"] + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(body, f, ensure_ascii=False)
+    ccm_fs.replace(r["_file"] + ".tmp", r["_file"])
+    r.update(extra)
+
+
 def resolve(agent):
     """-> (ok, message). Uses inbox_resolve.sh next to this file when installed, else the same lookup inline:
     a folder <agent> or <agent>-agent under the agents dir (also one level down), case-insensitive, with an inbox.md."""
@@ -142,6 +167,211 @@ def resolve(agent):
     return False, (f"no inbox found for '{agent}' under {root}" if not hits else f"'{agent}' is ambiguous: {' '.join(hits)}")
 
 
+# ── live channels: the phone bot, else the desktop ──────────────────────────────────────────────────────────────────
+
+def _run(argv, stdin=None, env=None, timeout=30):
+    try:
+        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, **(env or {})})
+        return p.returncode, (p.stderr or p.stdout).strip().replace("\n", " ")[:200]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 99, str(e)[:200]
+
+
+def _spool():
+    return conf("CCM_TG_OUTBOX", "") or "/var/spool/ccm-tg-outbox"
+
+
+def phone_status():
+    """-> (ready, why not). Configured = the bot's env file exists with a token and an allowed user (checked by key
+    name, no value is printed; a file this account may not read — 0600, the bot's own account — counts), tg_reply.sh
+    is installed and the outbox spool is writable."""
+    env = os.path.join(conf("CCM_SECRETS_DIR", "") or os.path.join(os.path.expanduser("~"), ".config", "claude-secrets"),
+                       "mobile-bot.env")
+    if not os.path.isfile(env):
+        return False, "no phone bot (its env file is not there)"
+    try:
+        keys = {}
+        with open(env, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, sep, v = line.strip().partition("=")
+                if sep and not k.startswith("#"):
+                    keys[k.strip()] = bool(v.strip().strip("\"'"))
+        if not (keys.get("TELEGRAM_BOT_TOKEN") and keys.get("ALLOWED_TG_USERS")):
+            return False, "the phone bot's env file has no token or no allowed user"
+    except PermissionError:
+        pass
+    except OSError as e:
+        return False, f"the phone bot's env file is unreadable ({e.__class__.__name__})"
+    if not TG_REPLY:
+        return False, "tg_reply.sh (the mobile-bot add-on) is not installed"
+    if not (os.path.isdir(_spool()) and os.access(_spool(), os.W_OK)):
+        return False, "the phone bot's outbox is missing or not writable (setup-mobile-bot.sh --with-swarm creates it)"
+    return True, ""
+
+
+def spool_stale():
+    """how many outbox letters older than STALE_SPOOL still wait unsent"""
+    n = 0
+    try:
+        for f in os.listdir(_spool()):
+            if SPOOL_NAME.match(f) and now() - os.path.getmtime(os.path.join(_spool(), f)) > STALE_SPOOL:
+                n += 1
+    except OSError:
+        pass
+    return n
+
+
+def uname():
+    u = shutil.which("uname")
+    if u:
+        try:
+            out = subprocess.run([u, "-s"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if out:
+                return out
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {"darwin": "Darwin", "win32": "Windows"}.get(sys.platform, "Linux")
+
+
+def desktop_status():
+    """-> (kind, extra env, why not); kind: linux | mac | win | None. Cron has no DISPLAY and no session bus address:
+    on Linux both are found the documented way (the bus at $XDG_RUNTIME_DIR/bus, default /run/user/<uid>/bus; a
+    wayland-N socket there, or an X socket in /tmp/.X11-unix). None of them = no graphical session = skipped."""
+    sysname = uname()
+    if sysname == "Darwin":
+        return ("mac", {}, "") if shutil.which("osascript") else (None, {}, "osascript not found")
+    if sysname.startswith(("MINGW", "MSYS", "CYGWIN", "Windows")):
+        if shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("msg"):
+            return "win", {}, ""
+        return None, {}, "neither powershell nor msg found"
+    if not shutil.which("notify-send"):
+        return None, {}, "notify-send not found"
+    extra = {}
+    rt = os.environ.get("XDG_RUNTIME_DIR") or (f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else "")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        if not (rt and os.path.exists(f"{rt}/bus")):
+            return None, {}, "no desktop session bus (no graphical login)"
+        extra["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={rt}/bus"
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        way = sorted(f for f in glob.glob(f"{rt}/wayland-[0-9]*") if not f.endswith(".lock")) if rt else []
+        xs = sorted(glob.glob(os.environ.get("REMIND_X11_DIR", "/tmp/.X11-unix") + "/X[0-9]*"))
+        if way:
+            extra.update(WAYLAND_DISPLAY=os.path.basename(way[0]), XDG_RUNTIME_DIR=rt)
+        elif xs:
+            extra["DISPLAY"] = ":" + os.path.basename(xs[0])[1:]
+        else:
+            return None, {}, "no graphical display (no DISPLAY, WAYLAND_DISPLAY or display socket)"
+    return "linux", extra, ""
+
+
+WIN_TOAST = (
+    "$ErrorActionPreference='Stop';"
+    "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;"
+    "$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+    "$t=$x.GetElementsByTagName('text');"
+    "$t.Item(0).AppendChild($x.CreateTextNode($env:REMIND_TITLE))|Out-Null;"
+    "$t.Item(1).AppendChild($x.CreateTextNode($env:REMIND_TEXT))|Out-Null;"
+    "$a='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';"
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($a).Show([Windows.UI.Notifications.ToastNotification]::new($x))")
+
+
+def desktop_send(kind, extra, title, text):
+    """-> (rc, error). The text travels in the environment, never inside a script: nothing to quote, nothing to inject."""
+    env = {**extra, "REMIND_TITLE": title, "REMIND_TEXT": text}
+    if kind == "mac":
+        return _run(["osascript", "-e", 'display notification (system attribute "REMIND_TEXT") '
+                                        'with title (system attribute "REMIND_TITLE") sound name "default"'], env=env)
+    if kind == "win":
+        ps = shutil.which("powershell.exe") or shutil.which("powershell")
+        rc, err = _run([ps, "-NoProfile", "-NonInteractive", "-Command", WIN_TOAST], env=env) if ps else (98, "no powershell")
+        if rc != 0 and shutil.which("msg") and os.environ.get("USERNAME"):
+            rc2, err2 = _run(["msg", os.environ["USERNAME"], f"{title}: {text}"], env=env)
+            return (0, "") if rc2 == 0 else (rc2, f"toast: {err}; msg: {err2}")
+        return rc, err
+    return _run(["notify-send", "-a", "Claude Code", "-u", "critical", title, text], env=env)
+
+
+def deliver_live(r, t):
+    """the phone, else the desktop -> {"ts", "channel" (None = no live channel worked), "tried": {name: "ok" | "skipped: …" | "failed: …"}}"""
+    late = t - r["due"]
+    text = r["text"] + (f"\n(it was due {fmt(r['due'])}; late by {span(late)})" if late > 300 else "")
+    tried, channel = {}, None
+    ready, why = phone_status()
+    if ready:
+        rc, err = _run(sh_argv() + [TG_REPLY, "--reminder", r.get("agent") or ""], stdin=text, timeout=60)
+        stale = spool_stale() if rc == 0 else 0
+        if rc != 0:
+            tried["phone"] = f"failed: rc={rc} {err}"
+        elif stale:
+            tried["phone"] = f"queued, but {stale} older letter(s) wait unsent in the outbox: the bot looks stopped"
+        else:
+            tried["phone"] = "ok"; channel = "phone"
+    else:
+        tried["phone"] = f"skipped: {why}"
+    if channel is None:
+        kind, extra, why = desktop_status()
+        if kind:
+            rc, err = desktop_send(kind, extra, "⏰ Reminder" + (f" · {r['agent']}" if r.get("agent") else ""), text)
+            tried["desktop"] = "ok" if rc == 0 else f"failed: rc={rc} {err}"
+            channel = "desktop" if rc == 0 else None
+        else:
+            tried["desktop"] = f"skipped: {why}"
+    return {"ts": t, "channel": channel, "tried": tried}
+
+
+def where(agent):
+    """the line the agent repeats to the person: where the reminder will arrive, judged from what is set up now"""
+    later = (f"and lands in {agent}'s inbox (you'll see it the next time you write to {agent})" if agent
+             else "and you'll also see it the next time you write here")
+    if phone_status()[0]:
+        return f"It will arrive on your phone (the Telegram bot) {later}."
+    if desktop_status()[0]:
+        return f"It will show on this computer's screen (a desktop notification) {later}."
+    return ("No phone bot and no desktop notifications on this machine: you'll see it the next time you write "
+            + (f"to {agent}." if agent else "here."))
+
+
+def to_show(r):
+    """-> <reminders>/show/: printed once at the person's next message in any chat (remind.py --show)"""
+    os.makedirs(f"{D}/show", exist_ok=True)
+    body = {"id": r["id"], "due": r["due"], "text": r["text"], "agent": r.get("agent") or "",
+            "channel": (r.get("live") or {}).get("channel")}
+    dst = f"{D}/show/{os.path.basename(r['_file'])}"
+    with open(dst + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(body, f, ensure_ascii=False)
+    ccm_fs.replace(dst + ".tmp", dst)
+
+
+def show():
+    """print each fired reminder in show/ once: it is moved to shown/ first, only the session that moved it prints it"""
+    sd = f"{D}/show"
+    try:
+        names = sorted(n for n in os.listdir(sd) if n.endswith(".json"))
+    except OSError:
+        return 0
+    lines = []
+    for n in names:
+        os.makedirs(f"{D}/shown", exist_ok=True)
+        try:
+            ccm_fs.replace(f"{sd}/{n}", f"{D}/shown/{n}")
+        except OSError:          # another session took it first
+            continue
+        try:
+            r = json.load(open(f"{D}/shown/{n}", encoding="utf-8"))
+            also = {"phone": " (it also went to the phone)", "desktop": " (it was also shown on the screen)"}.get(r.get("channel"), "")
+            who = f" for {r['agent']}" if r.get("agent") else ""
+            lines.append(f"⏰ Reminder{who} (was due {fmt(r['due'])}): {r['text']}{also}")
+        except (OSError, ValueError, KeyError, TypeError):
+            lines.append(f"⏰ Reminder (an unreadable record: {D}/shown/{n})")
+    if lines:
+        print("\n".join(lines))
+        print(f"Tell {conf('CCM_HUMAN_NAME', 'the user')} the reminder above first in your reply, word for word.")
+    return 0
+
+
+# ── commands ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
 def add(agent, when, text):
     t0 = now(); due = parse_when(when, t0)
     if due is None:
@@ -150,17 +380,18 @@ def add(agent, when, text):
         print(f"remind: the time \"{when}\" ({fmt(due)}) is already past — not setting it", file=sys.stderr); return 2
     if not text.strip():
         print("remind: empty reminder text", file=sys.stderr); return 2
-    ok, why = resolve(agent)
-    if not ok:
-        print(f"remind: addressee \"{agent}\" not found — {why}", file=sys.stderr); return 2
+    if agent:
+        ok, why = resolve(agent)
+        if not ok:
+            print(f"remind: addressee \"{agent}\" not found — {why}", file=sys.stderr); return 2
     os.makedirs(D, exist_ok=True)
     rid = os.urandom(3).hex()
     path = f"{D}/{due}-{rid}.json"
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump({"id": rid, "agent": agent, "due": due, "set": t0, "text": text.strip()}, f, ensure_ascii=False)
     ccm_fs.replace(path + ".tmp", path)
-    print(f"⏰ reminder {rid} for {agent}: {fmt(due)} (in {span(due - t0)}) — \"{text.strip()[:80]}\". "
-          f"A letter will land in the inbox; for the tab to wake by itself keep the alarm inbox_wait.sh {agent} running. Cancel: remind.py --cancel {rid}")
+    print(f"⏰ reminder {rid} for {agent or 'you'}: {fmt(due)} (in {span(due - t0)}) — \"{text.strip()[:80]}\". Cancel: remind.py --cancel {rid}")
+    print(f"Tell {conf('CCM_HUMAN_NAME', 'the user')} where it arrives: {where(agent)}")
     return 0
 
 
@@ -176,25 +407,47 @@ def fire():
         if r.get("due", 0) > t:
             break
         late = t - r["due"]
-        msg = (f"⏰ **Reminder** (set {fmt(r.get('set', r['due']))} for {fmt(r['due'])}"
-               + (f"; late by {span(late)} — the machine was off or the mail refused" if late > 300 else "") + f"): {r['text']}")
-        try:
-            p = subprocess.run(sh_argv() + [POST, r["agent"], msg], capture_output=True, text=True, timeout=60); rc = p.returncode
-            err = (p.stderr or p.stdout).strip()[:200]
-        except (OSError, subprocess.TimeoutExpired) as e:
-            rc, err = 99, str(e)[:200]
-        if rc == 0:
-            move(r, "done", fired=t); log(f"FIRED {r['id']} -> {r['agent']} (late {late} s)")
-        elif t - r.get("first_fail", t) > GIVE_UP:      # a day from the FIRST failure, not from the reminder's time
-            move(r, "failed", error=err); bad += 1; log(f"GAVE UP {r['id']} -> {r['agent']}: no letter for a day ({err})")
-        else:
-            bad += 1; log(f"RETRY {r['id']} -> {r['agent']}: rc={rc} {err}")
-            if "first_fail" not in r:
-                body = {k: v for k, v in r.items() if k != "_file"}; body["first_fail"] = t
+        if "live" not in r:
+            # at most once: the mark goes on disk BEFORE the send, so a retry tick (or a crash after the send) never repeats it
+            try:
+                save(r, live={"ts": t, "channel": None, "tried": {"state": "sending"}})
+            except OSError as e:
+                log(f"LIVE {r['id']}: not tried, the mark could not be written ({e})")
+            else:
+                res = deliver_live(r, t)
                 try:
-                    with open(r["_file"] + ".tmp", "w", encoding="utf-8") as f:
-                        json.dump(body, f, ensure_ascii=False)
-                    ccm_fs.replace(r["_file"] + ".tmp", r["_file"])
+                    save(r, live=res)
+                except OSError:
+                    pass
+                log(f"LIVE {r['id']} -> {res['channel'] or 'no live channel'} · "
+                    + " · ".join(f"{k}: {v}" for k, v in res["tried"].items()))
+        if not r["agent"]:
+            try:
+                to_show(r); rc, err = 0, ""
+            except OSError as e:
+                rc, err = 98, str(e)[:200]
+        else:
+            msg = (f"⏰ **Reminder** (set {fmt(r.get('set', r['due']))} for {fmt(r['due'])}"
+                   + (f"; late by {span(late)} — the machine was off or the mail refused" if late > 300 else "") + f"): {r['text']}")
+            try:
+                p = subprocess.run(sh_argv() + [POST, r["agent"], msg], capture_output=True, text=True, timeout=60); rc = p.returncode
+                err = (p.stderr or p.stdout).strip()[:200]
+            except (OSError, subprocess.TimeoutExpired) as e:
+                rc, err = 99, str(e)[:200]
+        dest = r["agent"] or "next message"
+        if rc == 0:
+            move(r, "done", fired=t); log(f"FIRED {r['id']} -> {dest} (late {late} s)")
+        elif t - r.get("first_fail", t) > GIVE_UP:      # a day from the FIRST failure, not from the reminder's time
+            try:
+                to_show(r)
+            except OSError:
+                pass
+            move(r, "failed", error=err); bad += 1; log(f"GAVE UP {r['id']} -> {dest}: no letter for a day ({err}); shown at the next message instead")
+        else:
+            bad += 1; log(f"RETRY {r['id']} -> {dest}: rc={rc} {err}")
+            if "first_fail" not in r:
+                try:
+                    save(r, first_fail=t)
                 except OSError:
                     pass
     return 1 if bad else 0
@@ -202,21 +455,27 @@ def fire():
 
 def main(a):
     if not a or a[0] in ("-h", "--help", "help"):
-        print(__doc__.split("\n\nA reminder is a file")[0]); return 0 if a else 2
+        print(__doc__.split("\n\nAt its time")[0]); return 0 if a else 2
     if a[0] == "--fire":
         return fire()
+    if a[0] == "--show":
+        return show()
     if a[0] == "--list":
         rows = [r for r in pending() if len(a) < 2 or r.get("agent", "").lower() == a[1].lower()]
         for r in rows:
-            print(f"{r['id']}  {fmt(r['due'])} (in {span(r['due'] - now())})  {r['agent']}: {r['text'][:100]}")
+            print(f"{r['id']}  {fmt(r['due'])} (in {span(r['due'] - now())})  {r['agent'] or '(you)'}: {r['text'][:100]}")
         if not rows:
             print("no reminders")
         return 0
     if a[0] == "--cancel":
         for r in pending():
             if len(a) > 1 and r.get("id") == a[1]:
-                move(r, "done", cancelled=now()); print(f"cancelled {a[1]}: {r['agent']} {fmt(r['due'])} — {r['text'][:80]}"); return 0
+                move(r, "done", cancelled=now()); print(f"cancelled {a[1]}: {r['agent'] or '(you)'} {fmt(r['due'])} — {r['text'][:80]}"); return 0
         print(f"remind: no reminder \"{a[1] if len(a) > 1 else ''}\" (see --list)", file=sys.stderr); return 4
+    if a[0] == "--me":
+        if len(a) < 3:
+            print("remind: need --me <when> <text>", file=sys.stderr); return 2
+        return add("", a[1], " ".join(a[2:]))
     if a[0].startswith("-"):
         print(f"remind: unknown option {a[0]}", file=sys.stderr); return 2
     if len(a) < 3:

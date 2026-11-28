@@ -33,7 +33,7 @@ PROMISE = re.compile(r"(?<!\w)(?:" + _EN + (("|" + _UK) if UK else "") + r")(?!\
 RETELL = re.compile(r"\s*(?::|,?\s*(?:again\s+)?that\b|,?\s*(?:the\s+)?rule\b" + (r"|,?\s*що\b|контекст|правило" if UK else "") + r")", re.I)
 RETELL_START = re.compile(r"^(?:I(?:'ll| will| shall)\s+remind\s+(?:you|him|her|them|us)" + ("|нагадаю|нагадаємо" if UK else "") + r")$", re.I)
 NEG = re.compile(r"(?:\bnot|n't|\bnever|\bno|\bwithout|\bnor" + ("|\\bне|без" if UK else "") + r")\s+(?:\w+\s+){0,3}$", re.I)
-RUN = re.compile(r"(?:^|[;&|\n(]\s*|\bpython3?\s+)(?:\S*/)?remind\.py\s+(?!--)\S", re.M)
+RUN = re.compile(r"(?:^|[;&|\n(]\s*|\bpython3?\s+)(?:\S*/)?remind\.py\s+(?!--(?!me\s))\S", re.M)   # --me = a set-up too
 QUOTES = (r"```.*?```", r"`[^`\n]*`", r"\"[^\"\n]*\"", r"“[^”\n]*”", r"«[^»\n]*»")
 
 
@@ -124,7 +124,7 @@ def main():
         ident = os.path.basename(open(f"{HOME}/.claude/agent-identity/{sid}").read().strip().rstrip("/"))
     except OSError:
         pass
-    ident = ident or "<your-agent-name>"
+    ident = ident or "--me"   # no named agent: a reminder for the person, shown at the next message in any chat
     tool = os.path.join(conf("CCM_CLAUDE_DIR", ""), "scripts", "remind.py")
     who = conf("CCM_HUMAN_NAME", "the user")
     os.makedirs(f"{HOME}/.claude/remind-guard-flags", exist_ok=True)

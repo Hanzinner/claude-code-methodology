@@ -24,7 +24,7 @@ These turn a discipline-dependent rule into a mechanical gate. Each exists becau
 | `hook-safe.sh` | wrapper | Wraps any hook: fail-open + timeout + a central error log, so a broken hook can't silently block input. (Don't wrap the fail-CLOSED gate above.) |
 | `stuck-detector.py` | PostToolUse + PostToolUseFailure on `Bash` | 3 failed Bash calls in a row → "stop, look up how it's done". Written rule never followed; the hook is. |
 | `proof-guard.py` | Stop (blocking) | "Done" after a code edit with nothing run AFTER the last edit (a subagent counts only with a `proof_report.py` report, see `/verify`) → the turn does not end (`PROOF_GUARD_BLOCK=0` → a hint instead). "Done" after editing a shared rules doc with no `cross-review.sh` after it → a hint. Calibrate with `--calibrate`. |
-| `surface-flags.sh` | UserPromptSubmit | The reader for the files above: shows the proof-guard and reply-guard flags once, and new lines of `~/.claude/hook-errors.log`. Without it those detectors write into files nobody opens. |
+| `surface-flags.sh` | UserPromptSubmit | The reader for the files above: shows the proof-guard and reply-guard flags once, new lines of `~/.claude/hook-errors.log`, and fired reminders for the person (`remind.py --show`: "⏰ Reminder (was due …): …", once, in the first session that gets a prompt). Without it those detectors write into files nobody opens. |
 | `code-pitfalls-hint.py` | PreToolUse on `Edit`/`Write`/`Bash` | Shows headings of `code-pitfalls/<topic>.md` before the agent edits that kind of code (by extension; lock/thread code → `concurrency.md`). Bash commands: `git` → `git.md`, `ssh`/`qemu` → `vm.md`, `adb` → `android.md`; a network or service change (`netplan apply`, `ip addr|route|link add/del/set`, `nmcli … modify|up|down`, `resolvectl dns`, `systemctl restart networking|systemd-networkd|NetworkManager`, a write into `/etc/resolv.conf`, `/etc/netplan/`, `/etc/network/interfaces`) → `services.md`; reading them stays silent. |
 | `selfkill-gate.py` | PreToolUse on `Bash` | Denies `pkill -f` (it matches the agent's own shell) and detached "wait alarms" the harness can't see. |
 | `sysfile-gate.py` | PreToolUse on `Bash` | Denies destructive commands on `/dev`, `/boot`, `/proc`, `/sys` and critical `/etc` files (an `rm -f /dev/null` once broke git and ssh for everyone). |
@@ -67,7 +67,7 @@ Hooks of the swarm (named agents, one folder each, talking through `inbox.md` fi
 
 | File | Event | Action |
 |------|-------|--------|
-| `remind-hint.sh` | UserPromptSubmit | The human asks to be reminded ("remind me in an hour") -> tells the agent to use `scripts/remind.py` instead of promising. Ukrainian phrases too when `CCM_LANG_EXTRA` has `uk`. Hint only. |
+| `remind-hint.sh` | UserPromptSubmit | The human asks to be reminded ("remind me in an hour") -> tells the agent to use `scripts/remind.py` (`--me` when the session has no agent name) instead of promising, and to repeat where the reminder will arrive. Ukrainian phrases too when `CCM_LANG_EXTRA` has `uk`. Hint only. |
 | `remind-guard.py` | Stop (via stop-dispatch, detector) | The agent promised a reminder in its reply but did not run `remind.py` in that turn (or the run failed) -> flag shown once on the next prompt. Ignores quotes, code, negations, questions. A detector, not a block. `--calibrate [days]`. |
 
 **Guards**

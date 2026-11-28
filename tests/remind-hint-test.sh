@@ -15,7 +15,7 @@ out=$(hook s1 "remind me in an hour to call the bank")
 ok "\"remind me\" -> hint with remind.py, the agent name from identity, the human's name" '[[ "$out" == *"remind.py Helper <when>"* && "$out" == *"Sam"* ]]'
 out=$(hook s1 "Please set a reminder for 18:30"); ok "\"set a reminder\" -> hint" '[[ "$out" == *"remind.py"* ]]'
 out=$(hook s1 "REMIND ME tomorrow"); ok "case-insensitive" '[[ "$out" == *"remind.py"* ]]'
-out=$(hook nosid "remind me at 9"); ok "no identity for the session -> a placeholder name" '[[ "$out" == *"<your-agent-name>"* ]]'
+out=$(hook nosid "remind me at 9"); ok "no identity for the session -> remind.py --me (a reminder for the person)" '[[ "$out" == *"remind.py --me <when>"* ]]'
 out=$(hook s1 "what time is the next deploy window?"); ok "an ordinary prompt -> silent" '[ -z "$out" ]'
 out=$(hook s1 "the reminder module has a bug in its parser"); ok "the word \"reminder\" alone, not a request -> silent" '[ -z "$out" ]'
 out=$(hook s1 "нагадай мені через годину"); ok "Ukrainian phrase without the uk list -> silent" '[ -z "$out" ]'

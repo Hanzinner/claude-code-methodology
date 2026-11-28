@@ -140,8 +140,11 @@ already put the shared files into your working folder (`CCM_WORKSPACE`): `AGENTS
 5. **What needs you is in one place.** Each agent keeps a `human-TODO.md` in its folder: only what only you can decide (taste, product, priority,
    anything that can't be undone), one line each. The rest it decides and does itself. How agents filter what
    reaches you: [`po-interface.md`](po-interface.md).
-6. **Reminders.** "Remind me at 18:30 to …" — the agent runs `scripts/remind.py`, and at that time a letter lands
-   in its inbox. An agent that promises "I'll get back to it" without setting one is flagged.
+6. **Reminders.** "Remind me at 18:30 to …" — the agent runs `scripts/remind.py`, and at that time the reminder comes
+   to you: on your phone if the mobile bot is set up, else as a notification on this computer's screen, and always
+   at your next message (a letter in the agent's inbox, or with no named agent `remind.py --me`, shown in whichever
+   chat you write to first). When it sets one, the agent tells you which of these it will be. An agent that promises
+   "I'll get back to it" without setting one is flagged.
 7. **Agents that work without you prodding** (off until you name them at the end of `methodology.conf`, section
    "several agents"): they pick up letters and their to-do list without you writing to them.
    `CCM_WORK_GUARD_AGENTS` (a file, one agent name per line): these agents can't end a reply while letters are

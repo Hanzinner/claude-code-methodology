@@ -7,6 +7,7 @@
 #   1c. any other ~/.claude/<detector>-flags/<session_id> — its text as written. Shown once, removed.
 #   2. hook-safe.sh logs crashed hooks to ~/.claude/hook-errors.log. New lines since
 #      the last prompt are shown (a delta, not a dump; the offset lives in a file).
+#   3. fired reminders for the person (scripts/remind.py --show): each shown once, in whichever session comes first.
 # A detector nobody reads is a note, not a gate — this is what makes them visible.
 # UserPromptSubmit stdout (exit 0) is added to the model's context.
 
@@ -35,6 +36,11 @@ if [[ -n "$session_id" ]]; then
         rm -f "$f"
     done
 fi
+
+# 3. scripts/remind.py --fire puts a fired reminder with no agent (remind.py --me), or one whose letter failed for a
+# day, into <reminders>/show/. Printed once, at the first prompt in any session ("⏰ Reminder (was due …): …").
+remind="$(dirname "$(readlink -f "$0")")/../scripts/remind.py"
+[[ -f "$remind" ]] && python3 "$remind" --show 2>/dev/null
 
 log="$HOME/.claude/hook-errors.log"
 seen="$HOME/.claude/cache/hook-errors.seen"

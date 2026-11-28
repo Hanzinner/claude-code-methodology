@@ -36,6 +36,7 @@ ok("\"I'll come back to this at 18:00\" without a run -> flag", v("I'll come bac
 ok("with a run of remind.py in the turn -> silent", v("I've set a reminder for 18:30.", [RUN]) is None)
 ok("a run that failed -> flag \"failed\"", "failed" in (v("I've set a reminder for 18:30.", [(1, "remind.py Helper sometime x", False)]) or ""))
 ok("only --list is not a set-up -> flag", v("I'll remind you at 18:30.", [(1, "remind.py --list", True)]))
+ok("remind.py --me <when> is a set-up -> silent", v("I'll remind you at 18:30.", [(1, '/opt/x/scripts/remind.py --me 18:30 "call"', True)]) is None)
 ok("cat/grep of the script is not a run -> flag", v("I'll remind you at 18:30.", [(1, "cat /opt/x/scripts/remind.py", True)]))
 ok("python3 .../remind.py Agent ... is a run -> silent", v("I'll remind you at 18:30.", [(1, 'cd /x && python3 /opt/x/scripts/remind.py Helper 18:30 "x"', True)]) is None)
 ok("\"I'll remind you: ...\" (retelling context) -> silent", v("I'll remind you: the rule applies from Monday.") is None)
