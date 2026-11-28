@@ -7,8 +7,9 @@
 Checks: every hook, script, skill and code-lessons file from the repo is installed (hooks and scripts
 executable); CLAUDE.md and memory are there; settings.json is valid JSON and every hook command it
 registers exists and runs to exit 0 on a sample event. Prints one line per item and a total.
-Exit 0 only if nothing is missing or broken. Optional extras (Telegram bot, system packages) are
-reported, not required.
+Exit 0 only if nothing is missing or broken. The parts install.sh put in (add-ons, git guard, ...) are
+checked too: one waiting for a token, a key or root counts as ok and says what it waits for; one skipped
+on this machine or left out with --without-<part> is listed, not counted.
 """
 import json, os, shlex, subprocess, sys
 
@@ -110,6 +111,54 @@ if s is not None:
         check(r.returncode == 0, f"settings.json: {ev} → {name} runs",
               f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:160]}")
 
+# The parts install.sh put in (.methodology-installed/parts). Installed and waiting for a token, a key or root = ok with
+# what it waits for; skipped on this machine (no systemd, not Linux, a test install) or left out on request = listed,
+# not counted. Only a part that is on and has lost its files counts as missing.
+PART_FILES = {"mobile-bot": ["mobile-bot/bot.py"],
+              "offsite-backup": ["addons/offsite-backup/setup-offsite-backup.sh", "scripts/backup/backup-restic.sh"],
+              "agent-browser": ["addons/agent-browser/br"], "net-change": ["addons/net-change/net-change"],
+              "dashboard": ["addons/dashboard/dashboard.py"], "reader": ["addons/reader/reader-server.py"],
+              "session-hygiene": ["addons/session-hygiene/session-hygiene.py"], "git-guard": ["bin/git-guard"],
+              "git-snapshot": ["scripts/daily-git-snapshot.sh"], "releaser": ["scripts/releaser.py"]}
+
+
+def _env_keys(path, names):   # every one of names has a value in the env file (values never printed)
+    try:
+        have = {l.split("=", 1)[0].strip(): l.split("=", 1)[1].strip().strip("\"'")
+                for l in open(path, encoding="utf-8", errors="replace") if "=" in l and not l.lstrip().startswith("#")}
+    except OSError:
+        return False
+    return all(have.get(n) for n in names)
+
+
+parts_file = f"{target}/.methodology-installed/parts"
+if os.path.isfile(parts_file):
+    print("\nParts:")
+    _sec = None
+    for line in open(parts_file, encoding="utf-8"):
+        if line.startswith("#") or "\t" not in line:
+            continue
+        name, state, detail = (line.rstrip("\n").split("\t") + ["", ""])[:3]
+        if state == "off":
+            print(f"off  {name} (left out: --without-{name})")
+            continue
+        if state == "skipped":
+            print(f"skip {name} — {detail}")
+            continue
+        if state == "waiting":   # given since the install? then it waits no more
+            if _sec is None:
+                try:
+                    _sec = subprocess.run([sys.executable, f"{target}/lib/ccm_conf.py", "CCM_SECRETS_DIR"], capture_output=True,
+                                          text=True, timeout=10).stdout.strip() or os.path.expanduser("~/.config/claude-secrets")
+                except Exception:
+                    _sec = os.path.expanduser("~/.config/claude-secrets")
+            if (name == "mobile-bot" and _env_keys(os.path.join(_sec, "mobile-bot.env"), ("TELEGRAM_BOT_TOKEN", "ALLOWED_TG_USERS"))) \
+                    or (name == "offsite-backup" and os.path.isfile(os.path.join(_sec, "restic.env")) and detail.startswith("storage keys")):
+                state = "on"
+        files_ok = all(os.path.exists(os.path.join(target, f)) for f in PART_FILES.get(name, []))
+        check(files_ok, f"{name}" + (f" (waiting for {detail})" if state == "waiting" else ""),
+              "its files are gone: run ./install.sh")
+
 print("\nOptional (not required):")
 print(f"  Telegram bot: {'installed' if os.path.exists(target + '/mobile-bot/bot.py') else 'not installed'}")
 for tool, why in (("pdftotext", "PDF extraction"), ("pandoc", "HTML to markdown"), ("lynx", "HTML to text")):
@@ -186,8 +235,9 @@ else:
 if os.path.exists(f"{target}/scripts/backup/backup-restic.sh") and not any(
         os.path.exists(os.path.join(secrets, f)) for f in ("restic.env", "s3-credentials.json")):
     todo.append(f"offsite backup: installed, no storage keys in {secrets} -> {DOC}#s3-compatible-storage--offsite-backup")
-if os.path.exists(f"{target}/mobile-bot/bot.py") and not os.path.exists(os.path.join(secrets, "mobile-bot.env")):
-    todo.append(f"mobile bot: installed, no {secrets}/mobile-bot.env -> {DOC}#telegram--mobile-bot")
+if os.path.exists(f"{target}/mobile-bot/bot.py") and not _env_keys(os.path.join(secrets, "mobile-bot.env"),
+                                                                    ("TELEGRAM_BOT_TOKEN", "ALLOWED_TG_USERS")):
+    todo.append(f"mobile bot: installed, no bot token or user id in {secrets}/mobile-bot.env -> {DOC}#telegram--mobile-bot")
 if os.path.isfile(f"{target}/addons/session-hygiene/session-hygiene.py"):
     try:
         r = subprocess.run([sys.executable, f"{target}/scripts/cron_state_check.py", "session_hygiene", "36"],

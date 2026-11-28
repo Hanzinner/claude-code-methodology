@@ -28,8 +28,10 @@ python3 addons/dashboard/dashboard.py --port 9000 --stale-min 45
   the unit file to the trash. Where there is no systemd (macOS, a container) it sets up nothing and prints how to
   start the page by hand.
 
-`install.sh --with-dashboard` copies this folder to `<claude dir>/addons/dashboard/` and runs `setup-dashboard.sh`
-(not for an install into a temp dir or with `--no-cron`: nothing is started in the background then). No supervisor
+`install.sh` copies this folder to `<claude dir>/addons/dashboard/` and runs `setup-dashboard.sh` (not for an install
+into a temp dir, with `CCM_TEST=1` or with `--no-cron`: nothing is started in the background then; `--dry-run` calls
+no systemctl at all). `--without-dashboard` leaves it out; `install.sh --uninstall` stops it and moves the unit to
+the trash. No supervisor
 entry: the port can be changed, so there is no fixed one to probe.
 
 Tests: `tests/dashboard-test.py` (temp status dir, random localhost port); the setup: `tests/install-addons-test.sh`

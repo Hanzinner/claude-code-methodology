@@ -46,10 +46,11 @@ Until the server is registered, the built-in `WebSearch` keeps working (details 
    works (Cloudflare R2, Wasabi, Filebase, MinIO).
 2. Create a **private bucket** and an **application key** limited to that bucket (not the master key). Copy the
    bucket name, the key ID and the key.
-3. Install with `./install.sh --with-offsite-backup`, then fill `restic.env` in your secrets folder
+3. `./install.sh` installs the backup asleep; fill `restic.env` in your secrets folder
    (`~/.config/claude-secrets/restic.env`, mode 600; the template is `addons/offsite-backup/restic.env.template`):
    `B2_BUCKET=`, `B2_ACCOUNT_ID=` (the key ID), `B2_ACCOUNT_KEY=` (the key). For S3: `BACKUP_BACKEND=s3` and the
-   `S3_*` / `AWS_*` lines.
+   `S3_*` / `AWS_*` lines. Then run `bash ~/.claude/addons/offsite-backup/setup-offsite-backup.sh` once: it adds
+   the hourly backup to your crontab (the installer's "Still needed from you" prints this exact line).
 4. Make a random passphrase, keep it in a password manager, and put it into
    `~/.config/claude-secrets/backup-passphrase.txt` (mode 600). Losing it means losing the archive.
 5. Initialise and check: [`addons/offsite-backup/README.md`](../addons/offsite-backup/README.md)
@@ -60,16 +61,19 @@ Until the server is registered, the built-in `WebSearch` keeps working (details 
 
 1. In Telegram, talk to **@BotFather** → `/newbot` → copy the **bot token**.
 2. Talk to **@userinfobot** → copy **your numeric user ID**.
-3. Install with `./install.sh --with-mobile-bot`, then put both into `mobile-bot.env` in your secrets folder
-   (`~/.config/claude-secrets/mobile-bot.env`, mode 600; template `addons/mobile-bot/.env.template`):
-   `TELEGRAM_BOT_TOKEN=...` and `ALLOWED_TG_USERS=<your id>`. With an empty list the bot refuses to start.
+3. **Easiest: paste both when `./install.sh` asks** (the token input is hidden); it writes them into
+   `mobile-bot.env` in your secrets folder (`~/.config/claude-secrets/mobile-bot.env`, mode 600, made from
+   `addons/mobile-bot/.env.template`). Later by hand: `TELEGRAM_BOT_TOKEN=...` and `ALLOWED_TG_USERS=<your id>`
+   there. With an empty list the bot refuses to start. The service (Linux with systemd) needs root: run as root
+   or with sudo the installer sets it up; otherwise its `sudo` line is in "Still needed from you".
 4. Start it and check: [`addons/mobile-bot/README.md`](../addons/mobile-bot/README.md). The first message to
    the bot asks you to set a PIN with `/setpin`; after that it answers.
 
 ## For the agent doing the install
 
-`./install.sh` and `./check-install.py` end with the accounts that are still missing, one line each, with a
-link into this file. Pass that to the person in one short list:
+`./install.sh` ends with "Still needed from you": one line per missing key, token or sudo step, with the file or
+command; `./check-install.py` ends with the accounts that are still missing, one line each, with a link into this
+file. Pass that to the person in one short list:
 - which optional accounts above they might want, one line each with the link and what it's for;
 - for each one they say yes to: the exact file and the line to put in it, and that they do it themselves;
 - then run the row's check yourself and report the result.

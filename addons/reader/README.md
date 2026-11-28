@@ -50,13 +50,13 @@ reader is for what the human only reads.
 
 ## Install
 
-`install.sh --with-reader` copies this folder to `<claude dir>/addons/reader/`, starts the reader in the background
+`install.sh` (by default; `--without-reader` leaves it out) copies this folder to `<claude dir>/addons/reader/`, starts the reader in the background
 (log: `~/.claude/logs/reader.log`), adds an `@reboot` line to its crontab block so it starts again after a reboot, and
-merges one supervisor check ("Reader answers"). No root. With `--no-cron` nothing is started or scheduled; the
-installer prints the command. `check-install.py` says whether it answers.
+merges one supervisor check ("Reader answers"). No root. With `--no-cron` (or a test install) nothing is started or
+scheduled; the installer prints the command. `check-install.py` says whether it answers.
 
-To remove: delete the `@reboot ... reader-server.py` line (it is inside the methodology block; re-running install.sh
-without `--with-reader` rewrites the block without it), stop the process, delete the folder.
+To remove: `install.sh --without-reader` rewrites the crontab block without its line; `install.sh --uninstall` stops
+the process and moves the folder to the trash with the rest.
 
 ## Test
 

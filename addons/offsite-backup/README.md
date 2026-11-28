@@ -55,7 +55,7 @@ storage using restic. Encrypted with a passphrase kept in your password manager.
 5. Run the setup script (as the user whose files are backed up; no root needed; `--dry-run` first to see everything):
    ```bash
    ./setup-offsite-backup.sh --dry-run
-   ./setup-offsite-backup.sh            # `install.sh --with-offsite-backup` runs this for you
+   ./setup-offsite-backup.sh            # `install.sh` runs this for you (without the crontab block until restic.env is there)
    ```
    It copies the scripts to `~/.claude/scripts/backup/` (your `RECOVERY.md` copy is never overwritten), checks that `restic`
    is installed, and writes this block into your crontab (`--schedule nightly` writes only the nightly line, `--uninstall` removes the block):
@@ -70,7 +70,7 @@ storage using restic. Encrypted with a passphrase kept in your password manager.
    ```
 
 6. Supervisor: `supervisor-checks.json` has two checks - the age of the last SUCCESSFUL backup (not log freshness: a
-   broken backup also writes to the log) and the real storage size vs the free-tier cap. `install.sh --with-offsite-backup`
+   broken backup also writes to the log) and the real storage size vs the free-tier cap. `install.sh`
    merges them into the registry; both stay off until the backup log exists.
 
 Nothing is deleted from the repository unless you set `BACKUP_PRUNE=1` in `restic.env` (retention keys are in the template).

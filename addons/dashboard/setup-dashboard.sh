@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keeps the dashboard running: a systemd --user unit "ccm-dashboard.service" for dashboard.py (127.0.0.1:PORT), enabled
 # and started now, plus `loginctl enable-linger` so it runs after a reboot and after you log out. No root.
-# Idempotent; --dry-run only prints. Where there is no systemd (macOS, most containers) it changes nothing and says how
+# Idempotent; --dry-run only prints (and calls no systemctl/loginctl). Where there is no systemd (macOS, most containers) it changes nothing and says how
 # to start the page by hand - never an error: the page itself works without any of this.
 #   setup-dashboard.sh [--dry-run] [--python CMD] [--port 8765]
 #   setup-dashboard.sh --uninstall [--dry-run]    # stop, disable, the unit file to the trash; linger is left as it is
@@ -32,12 +32,14 @@ by_hand() {
   echo "  (it stops with the machine; on macOS a launchd agent or a tmux window keeps it running)"
 }
 
+# a dry run calls neither systemctl nor loginctl (not even to look): it prints what a real run would write and run
 if ! command -v "$SYSTEMCTL" >/dev/null 2>&1; then
   echo "dashboard: no systemd on this machine (macOS, a container) - no service set up."; by_hand; exit 0
 fi
 # the binary can be there while no user manager runs: a container without systemd as PID 1, or a shell with no login
 # session (no XDG_RUNTIME_DIR). A unit written then would never start, and enable would only print a bus error.
-if ! "$SYSTEMCTL" --user show-environment >/dev/null 2>&1; then
+if [ $dry = 1 ]; then echo "  [dry-run] would check that systemd's user manager answers ($SYSTEMCTL --user show-environment)"
+elif ! "$SYSTEMCTL" --user show-environment >/dev/null 2>&1; then
   echo "dashboard: systemd's user manager is not reachable from this shell (a container, or no login session) - no service set up."
   by_hand
   echo "  or, from a login session: bash $(printf '%q' "$here/setup-dashboard.sh")"
@@ -87,9 +89,9 @@ if [ $changed = 1 ]; then do_ "$SYSTEMCTL" --user restart "$NAME"; else do_ "$SY
 # without linger systemd stops every user service when the last session of this user ends, and starts none at boot
 if ! command -v "$LOGINCTL" >/dev/null 2>&1; then
   echo "  no loginctl here: the dashboard runs while you are logged in. To keep it running: sudo loginctl enable-linger $me"
+elif [ $dry = 1 ]; then echo "  [dry-run] $LOGINCTL enable-linger $me (unless linger is on already)"
 elif [ "$("$LOGINCTL" show-user "$me" --property=Linger --value 2>/dev/null)" = yes ]; then
   echo "  linger already on for $me - it runs after a reboot and after you log out"
-elif [ $dry = 1 ]; then echo "  [dry-run] $LOGINCTL enable-linger $me"
 elif "$LOGINCTL" enable-linger "$me" 2>/dev/null; then
   echo "  + $LOGINCTL enable-linger $me - it runs after a reboot and after you log out"
 else

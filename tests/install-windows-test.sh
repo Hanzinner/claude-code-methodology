@@ -200,7 +200,8 @@ SCH
 sed -i "s#__SQ__#$SQ#" "$T/win/schtasks"
 chmod +x "$T/win/schtasks"
 H="$T/h1"
-sched() { env CCM_SCHTASKS="$T/win/schtasks" MSYSTEM=MINGW64 HOME="$H" PATH="$WINPATH" "$BASH" "$INSTALL" --user --yes --no-cron --no-verify --name tester --workspace "$H/ws" --timezone UTC "$@" 2>&1; }
+# --minimal: the core block only, so the count below is the block as written in install.sh (the add-ons add lines of their own)
+sched() { env CCM_SCHTASKS="$T/win/schtasks" MSYSTEM=MINGW64 HOME="$H" PATH="$WINPATH" "$BASH" "$INSTALL" --user --yes --no-cron --no-verify --minimal --name tester --workspace "$H/ws" --timezone UTC "$@" 2>&1; }
 out=$(sched); rc=$?; out2=$(sched --schedule-windows --dry-run); rc2=$?
 ok "23 without the flag nothing is registered; --dry-run prints the schtasks commands and runs none (rc=$rc/$rc2)" \
    '[ $rc = 0 ] && [ $rc2 = 0 ] && grep -q "schtasks /Create /F /TN ccm-remind /TR \"conhost.exe --headless" <<<"$out2" && ! grep -q "/Create" "$SQ/log"'
@@ -221,8 +222,9 @@ ok "28 a ccm-* task no longer in the block was removed; others' tasks untouched"
 : > "$SQ/log"; out=$(sched --schedule-windows --uninstall); rc=$?; tasks=$(cat "$SQ/names")
 ok "29 --schedule-windows --uninstall: every ccm-* task deleted, nothing else, exit 0, no install run (rc=$rc)" \
    '[ $rc = 0 ] && ! grep -q "ccm-" <<<"$tasks" && grep -q someone-else <<<"$tasks" && [ "$(grep -c "^/Delete|" "$SQ/log")" = "$nl" ] && ! grep -q "settings.json" <<<"$out"'
-out=$(sched --uninstall); rc=$?
-ok "30 --uninstall alone: refused with a reason (it only goes with --schedule-windows)" '[ $rc != 0 ] && grep -q "goes with --schedule-windows" <<<"$out"'
+out=$(sched --uninstall --dry-run); rc=$?
+ok "30 --uninstall alone (dry run): the whole install would go to the trash, the ccm-* tasks too; nothing changed (rc=$rc)" \
+   '[ $rc = 0 ] && grep -q "would move: .*/.claude/hooks" <<<"$out" && grep -q "would delete\|ccm-" <<<"$out" && [ -f "$H/.claude/hooks/hook-safe.sh" ] && [ -x "$H/.claude/lib/pyshim/python3" ]'
 : > "$SQ/log"; out=$(env CCM_SCHTASKS="$T/win/schtasks" HOME="$T/h5" PATH="$T/lin" "$BASH" "$INSTALL" --user --yes --no-cron --no-verify --name tester --workspace "$T/h5/ws" --timezone UTC --schedule-windows 2>&1); rc=$?
 ok "31 Linux control: --schedule-windows says it is not Windows, schtasks never called (rc=$rc)" '[ $rc = 0 ] && grep -q "not Windows" <<<"$out" && [ ! -s "$SQ/log" ]'
 

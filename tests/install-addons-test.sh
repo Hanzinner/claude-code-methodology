@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# install.sh and its add-on flags on a machine like a fresh server reached over ssh:
+# install.sh and its add-ons (installed by default now; --with-<x> still accepted) on a machine like a fresh server reached over ssh:
 #  - claude sits in ~/.local/bin, which a non-login shell's PATH lacks -> install.sh still finds it;
-#  - --with-agent-browser without node, npm and a Chrome/Chromium -> a "missing:" line for each, with the install hint;
-#    without that flag not a word about them (lib/deps_check.py --addon);
+#  - agent-browser without node, npm and a Chrome/Chromium -> a "missing:" line for each, with the install hint;
+#    with --without-agent-browser not a word about them (lib/deps_check.py --addon);
 #  - --with-dashboard -> a systemd --user unit for dashboard.py, enabled and started, and linger turned on; where linger
 #    needs root the exact sudo line; where there is no systemd (macOS, a container) the install goes on and says how to
 #    start the page by hand. addons/dashboard/setup-dashboard.sh itself: re-run, dry run, no user manager, --uninstall.
@@ -119,10 +119,10 @@ ok "14 --uninstall: disable --now, the unit moved to the trash, not deleted (rc=
 
 # ---- a machine without systemd (macOS, a container), no claude anywhere, no agent-browser ----
 mkdir -p "$T/h2"
-out=$(CCM_SYSTEMCTL="$T/none/systemctl" inst "$T/h2" --with-dashboard); rc=$?
-ok "15 no systemd: the install goes on, exit 0, and says how to start the page by hand (rc=$rc)" \
-   '[ $rc = 0 ] && grep -q "no systemd on this machine" <<<"$out" && grep -q "start it by hand: nohup .*dashboard.py --port 8765" <<<"$out" && [ ! -e "$T/h2/.config/systemd/user/ccm-dashboard.service" ]'
-ok "16 without --with-agent-browser: not a word about node, npm, Chromium" '! grep -q -e "missing: node" -e "missing: npm" -e "missing: chromium" <<<"$out"'
+out=$(CCM_SYSTEMCTL="$T/none/systemctl" inst "$T/h2" --with-dashboard --without-agent-browser); rc=$?
+ok "15 no systemd: the install goes on, exit 0, says how to start the page by hand, and lists it as skipped (rc=$rc)" \
+   '[ $rc = 0 ] && grep -q "no systemd on this machine" <<<"$out" && grep -q "start it by hand: nohup .*dashboard.py --port 8765" <<<"$out" && [ ! -e "$T/h2/.config/systemd/user/ccm-dashboard.service" ] && grep -q "^  - dashboard service — no systemd user manager here" <<<"$out"'
+ok "16 --without-agent-browser: not a word about node, npm, Chromium" '! grep -q -e "missing: node" -e "missing: npm" -e "missing: chromium" <<<"$out"'
 ok "17 control: no claude in PATH or ~/.local/bin -> 'not found'" 'grep -q "claude CLI not found" <<<"$out"'
 
 # a temp install dir without both stand-ins: nothing in the background, the command to do it is printed

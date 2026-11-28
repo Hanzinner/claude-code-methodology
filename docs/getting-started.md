@@ -155,9 +155,10 @@ already put the shared files into your working folder (`CCM_WORKSPACE`): `AGENTS
    with its own git repo) or `--no-code <Name>` (a folder in the shared one) creates the project files (roadmap,
    blockers, release settings) and the agents `<Name>-HQ` (the lead) and `<Name>-Dev`; [`project-work.md`](project-work.md) is the standard the team follows,
    [`dev-methodology.md`](dev-methodology.md) is what the agent that starts a project does. The release queue (a separate system
-   user merges into the main branch only after the tests pass) and the git wrapper (blocks history-destroying
-   commands in the shared folder) need root and are installed only on request:
-   `./install.sh --with-releaser`, `./install.sh --with-git-guard`.
+   user merges into the main branch only after the tests pass; Linux, root) and the git wrapper (blocks
+   history-destroying commands in the shared folder) are installed by default; without root the release queue's
+   `sudo` line is in the installer's "Still needed from you". Not wanted: `./install.sh --without-releaser`,
+   `./install.sh --without-git-guard`.
 
 ## 5. What looks after the system (upkeep)
 
@@ -177,15 +178,16 @@ Runs from the crontab block the installer added; nothing to start by hand.
 - **A copy of your chats:** every night at 03:10 the Claude Code transcripts are copied to
   `~/.claude-backups/<date>/` (unchanged files share disk space). Nothing is deleted unless you enabled cleanup,
   then copies older than a year. The supervisor turns red if the copy is older than a day.
-  Want your working folder committed to git every night as well: `./install.sh --with-git-snapshot`.
+  When your working folder is a git repo of its own, it is also committed every night at 04:00 (the installer sets
+  it up then; `--without-git-snapshot` leaves it out). Not a repo yet: `git init` there and run `./install.sh` again.
 - **History of the mechanisms' code:** every 10 minutes the installed hooks and scripts are committed into a
   separate git (`~/.claude/mech.git`), so "what changed in this gate since yesterday" has an answer.
 - **Publishing a repo:** `scripts/public_gate.sh <dir>` refuses a push to anywhere public if the repo or any
   commit in its history has a secret, a name from `CCM_PUBLIC_GATE_NAMES`, an internal swarm file (inbox,
   briefing, mistakes journal) or Cyrillic text. The last two are defaults for a private swarm: for a repo that
   ships such files on purpose, set `CCM_PUBLIC_GATE_CYRILLIC=0` or narrow `CCM_PUBLIC_GATE_INTERNAL`.
-- **Spends a model's quota, so off by default:** daily memory consolidation and correction stats —
-  `./install.sh --with-consolidation`.
+- **Spends a model's quota, so off by default:** daily memory consolidation and correction stats — the installer
+  asks (default No), or `./install.sh --with-consolidation`.
 
 ## 6. Keeping it up to date
 
@@ -195,4 +197,6 @@ way you installed it and checks it. By hand: `cd ~/claude-code-methodology && gi
 Your memory, lessons, permissions, model, own hooks and `CLAUDE.md` edits are kept; anything replaced is
 backed up next to itself as `*.bak-<time>` (skills under `~/.claude/.methodology-installed/backups/`, so
 Claude Code doesn't load a copy as a second skill). Chats and history are never touched.
-Nothing that deletes files runs unless you enabled it (`--enable-cleanup`).
+Nothing that deletes files runs unless you enabled it (`--enable-cleanup`, or "y" when the installer asks).
+To take it all out again: `./install.sh --uninstall --user` (everything of ours goes to the trash folder; your
+memory, settings, lessons, workspace and secrets stay).

@@ -1,6 +1,7 @@
 # mobile-bot
 
-Telegram bridge to Claude Code. Optional addon. Off by default.
+Telegram bridge to Claude Code. Installed by default and asleep until it has a bot token and your user id
+(`install.sh` asks for both; Enter = later; `--without-mobile-bot` leaves it out).
 
 Drive a Claude Code session from your phone: text, voice, photos, GIFs, social
 videos, documents, and location — each turned into something the agent can act
@@ -38,7 +39,7 @@ addons/mobile-bot/
 ├── .env.template                  # the secrets file template (-> <CCM_SECRETS_DIR>/mobile-bot.env)
 ├── bot.py                         # the bot
 ├── setup-mobile-bot.sh            # system side: unit, root helpers, sudoers, outbox spool (--dry-run, --uninstall)
-├── supervisor-checks.json         # supervisor entries merged on --with-mobile-bot
+├── supervisor-checks.json         # supervisor entries merged by install.sh
 ├── systemd/claude-mobile-bot.service.template
 ├── hooks/                         # mobile-restrict.sh (fail-closed PreToolUse), mobile_restrict.py (the rules), mobile-audit.sh
 ├── helpers/                       # root helpers, installed by setup --with-swarm:
@@ -83,7 +84,9 @@ next write moves it. The gate treats `CCM_SECRETS_DIR` as a secret zone. The bot
    sudo ./setup-mobile-bot.sh --dry-run --user <bot user> --workdir <project dir> --allow-paths <project dir>/notes
    sudo ./setup-mobile-bot.sh          --user <bot user> --workdir <project dir> --allow-paths <project dir>/notes
    ```
-   (`install.sh --with-mobile-bot` copies this folder and calls the setup script.) `--uninstall` removes the unit, the root
+   (`install.sh` copies this folder and calls the setup script when it has root: as root, through sudo without a
+   password, or after one sudo prompt on a terminal; with no token yet it passes `--no-start`. Without root the exact
+   sudo line is in its "Still needed from you".) `--uninstall` removes the unit, the root
    helpers and the sudoers file; it keeps the secrets, the PIN file, the spool and the state.
 6. In Telegram, send any message -> the bot prompts you to set a PIN via `/setpin` (6-digit on-screen keypad).
    A PIN can be switched off with `"require_pin": false` in `<state dir>/settings.json`; anything else = required.

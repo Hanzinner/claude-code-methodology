@@ -41,7 +41,20 @@ cd claude-code-methodology
 ./install.sh
 ```
 
-`install.sh` detects `claude`, asks for scope (user `~/.claude/` or project `<dir>/.claude/`), copies `hooks/`, `scripts/`, `skills/`, `agents/` (one subagent), `code-pitfalls/` (your own lessons are kept), `CLAUDE.md`, `memory-template/`, generates `settings.json` with hook paths, offers system deps and the mobile-bot addon. Existing files are backed up to `*.bak-<timestamp>`.
+`install.sh` detects `claude`, asks for scope (user `~/.claude/` or project `<dir>/.claude/`), copies `hooks/`, `scripts/`, `skills/`, `agents/` (one subagent), `code-pitfalls/` (your own lessons are kept), `CLAUDE.md`, `memory-template/`, generates `settings.json` with hook paths, and installs every add-on. Existing files are backed up to `*.bak-<timestamp>`.
+
+**The whole system by default.** Every part goes in unless you say otherwise: the phone bot, the offsite backup, the
+agent browser, the dashboard, the reader, session hygiene, the git guard, the nightly workspace snapshot, the release
+queue, net-change, the system packages for PDF/HTML/video. A part you do not want: `--without-<part>` (`./install.sh
+--help` lists them); `--minimal` leaves out all of them (the core only). The installer stops only for what only you
+can give: your name, folder and time zone, web-search keys, a Telegram bot token and your Telegram id; Enter skips
+each. Where an answer, a key or root is missing, the part is installed asleep (files in place, nothing started that
+needs the missing thing) and the install still ends with exit 0. The end of the run prints two lists: **Still needed
+from you** (each line: what to give → which file or command → what it switches on) and **Skipped on this machine**
+(a part this machine cannot run, with the reason: no systemd, not Linux, no npm). Root: as root, through sudo that
+needs no password, or on a terminal where sudo asks once; never a hidden wait for a password. Two questions stay, both
+No by default: deleting old trash and old chat copies (`--enable-cleanup`), and the daily jobs that spend your model
+quota (`--with-consolidation`).
 
 You can hand the repo to your own agent and say "install this": it runs `./install.sh` like a person would.
 
@@ -49,7 +62,8 @@ You can hand the repo to your own agent and say "install this": it runs `./insta
 
 > Install https://github.com/Hanzinner/claude-code-methodology for me. Clone it into ~/claude-code-methodology
 > (or `git pull` there if it exists), read its README, then run `./install.sh --user` (it takes defaults when
-> nobody answers; that is fine). Then run `./check-install.py --user` and show me its full output.
+> nobody answers; that is fine). Then run `./check-install.py --user` and show me its full output, and show me the
+> installer's "Still needed from you" list, one line each.
 > It is not installed until that check ends with "0 missing or broken"; if anything is missing, fix it and
 > run the check again. Do not delete or move anything in ~/.claude yourself. Tell me which of my existing
 > files the installer backed up or kept (`*.bak-*`, `CLAUDE.md.new`). Then read docs/accounts.md and tell me,
@@ -65,22 +79,35 @@ You can hand the repo to your own agent and say "install this": it runs `./insta
 
 **What it never touches:** your chats and session history (`~/.claude/projects/`, `history.jsonl`),
 `~/.claude.json`, your own commands, agents and MCP servers (in `agents/` it writes only its own `deep-code-reviewer.md`, after backing up your edited copy of it, if any). It writes only its own folders and merges
-`settings.json`. This is tested on a clean machine: fingerprints of those files before and after two
-installs and a run of every hook are compared.
+`settings.json`. Outside them, by default: one marked block in your crontab (and the offsite backup's own block once
+its keys are there), `~/.local/bin` links to its tools plus `~/.local/bin/git` (the git guard) and a marked PATH block
+in `~/.bashrc`, a systemd user unit for the dashboard (with linger), and, only with root: a system unit for the phone
+bot, `/usr/local/bin/net-change`, the `releaser` system user with `/etc/cron.d/ccm-releaser`, and apt packages. This is
+tested on a clean machine: fingerprints of those files before and after two installs and a run of every hook are
+compared.
+
+**Uninstall:** `./install.sh --uninstall --user` (or `--project <path>`; `--dry-run` first shows the list). Everything
+of ours is moved, not deleted, into one `ccm-uninstall-<time>` folder of your trash (`CCM_TRASH_DIR`, default
+`~/.claude-trash`): the hooks, scripts, skills, add-ons, our hook entries in `settings.json`, our crontab block, the
+dashboard unit, the `~/.local/bin` links, the git-guard block in `~/.bashrc`, our state files. What stays, and the
+output says why for each: your memory, `methodology.conf`, your own `CLAUDE.md`, a code lesson or agent you changed,
+your own skills, agents and hooks, secrets that hold keys, backups, the workspace, your chats. Parts installed as root
+are printed as the exact `sudo` commands (run for you only when the uninstall itself runs as root). A second
+`--uninstall` finds nothing and exits 0. The file side of it is `lib/ccm_uninstall.py`.
 
 **What runs on a schedule, and the one thing that goes online:** the installer adds one marked block to your
-crontab (supervisor, reminders, quota, reports, stats, a daily copy of your chats; `--no-cron` skips it, `--prune-cron`
-removes blocks of deleted installs). The chat copy goes to `~/.claude-backups/<date>/` at 03:10 (unchanged files
-share disk space) and deletes nothing unless you pass `--enable-cleanup`; a daily auto-commit of your working folder
-is `--with-git-snapshot`. One job uses the network: `scripts/quota_status.py` reads your Claude Code login
+crontab (supervisor, reminders, quota, reports, stats, a daily copy of your chats, the reader after a reboot, session
+hygiene; `--no-cron` skips it, `--prune-cron` removes blocks of deleted installs). The chat copy goes to
+`~/.claude-backups/<date>/` at 03:10 (unchanged files share disk space) and deletes nothing unless you pass
+`--enable-cleanup`; when your working folder is a git repo of its own, it is committed every night at 04:00
+(`--without-git-snapshot` to leave that out). One job uses the network: `scripts/quota_status.py` reads your Claude Code login
 (`~/.claude/.credentials.json`, read only, never refreshed) and asks Anthropic's usage endpoint how much of your
 plan is used, at most once every 5 minutes. Jobs that run a model and spend your quota (daily memory
 consolidation, correction stats) are off unless you pass `--with-consolidation`.
 
 Want it for one project only: say `--project <path>` instead of `--user`; the agents' working folder (agent
 folders, mistakes journal) then goes to `~/claude-workspace/<project name>`, outside your repo (`--workspace <path>`
-to choose another place). The optional extras (system
-packages for PDF/HTML extraction, the Telegram bot) are off by default; ask the agent for them separately.
+to choose another place).
 
 **Updating** as new layers land: `git pull && ./install.sh` again. Your memory, your own code lessons, your
 permissions, env, model and your own hooks in `settings.json` are kept (only the hook entries that point
@@ -110,9 +137,9 @@ WSL (`wsl --install`, then everything inside it) is the Linux route and needs no
 | Layer | Installed by `install.sh` today | In the repo, set up by hand | Not in the repo yet |
 |---|---|---|---|
 | One agent | `CLAUDE.md`, 30 hooks and gates, scripts and `bin/` tools (linked into `~/.local/bin`), 13 skills, 1 subagent (`deep-code-reviewer`), memory template, code lessons, `methodology.conf` (your name, folder, time zone), a marked block in your crontab; a quick check at the end (seconds: every file in place, the supervisor green); `--verify-all` also runs every installed test; the web-search server (asks for Tavily/Exa keys, registers itself) | — | Telegram alerts from the input guard; cleanup of the trash folder is off unless `--enable-cleanup` |
-| A swarm of agents | 9 more hooks (briefing watchman: an agent recognised by its name in the first message, briefing re-shown when it changes, unread letters every turn; inbox gate; reminders), inbox tools, `/register-as <Name>`, blocker register and story status, project bootstrap (`new_project.sh`), the shared files from `swarm-template/` copied into your workspace. Off until you list agents in `methodology.conf`: the two Stop gates (open work, unproven status). Only with a flag: the releaser (`--with-releaser`, root) and the git wrapper (`--with-git-guard`) | — | — |
+| A swarm of agents | 9 more hooks (briefing watchman: an agent recognised by its name in the first message, briefing re-shown when it changes, unread letters every turn; inbox gate; reminders), inbox tools, `/register-as <Name>`, blocker register and story status, project bootstrap (`new_project.sh`), the shared files from `swarm-template/` copied into your workspace, the git wrapper (`git-guard`), the release queue (`releaser`: Linux, root). Off until you list agents in `methodology.conf`: the two Stop gates (open work, unproven status) | — | — |
 | Upkeep | a supervisor every 15 min with 20 checks (are the hooks, the watchman, reminders, the release queue, the chat copy still doing their job; is an agent stuck on an API error), quota and a daily token report as files, the weekly mistakes-journal review, catalog and broken-link checks, a git history of the mechanisms' own code, a public-repo gate, stats as plain JSON in `~/.claude/stats/`. Findings go to `~/.claude/supervisor/summary.json`, and to an agent's inbox only if you name one in `methodology.conf` | — | — |
-| Add-ons, one flag each | `--with-mobile-bot` (Telegram bridge to Claude Code: PIN, an allowlist of users, a gate on what it may run), `--with-offsite-backup` (encrypted restic backup to B2 or S3; nothing is ever deleted from it unless you say so), `--with-agent-browser` (a headless browser agents drive; fetches its engine with npm), `--with-net-change` (change the machine's network with an automatic roll-back unless you confirm), `--with-dashboard` (read-only status page of the agents on 127.0.0.1:8765), `--with-session-hygiene` (long chats slow down and bloat: trims old tool outputs from large inactive chats, never the conversation, and only when last night's chat copy is newer), `--with-reader` (read the agents' documents in a browser, phone included; 127.0.0.1:8001 unless you open it to the network; interface in Ukrainian). Parts that need root are done by each add-on's `setup-*.sh`; without root the installer prints the `sudo` line. Accounts they need: [`docs/accounts.md`](docs/accounts.md) | — | — |
+| Add-ons, all installed; `--without-<name>` leaves one out | `mobile-bot` (Telegram bridge to Claude Code: PIN, an allowlist of users, a gate on what it may run; asleep until its token is there), `offsite-backup` (encrypted restic backup to B2 or S3; nothing is ever deleted from it unless you say so; scheduled once your keys are there), `agent-browser` (a headless browser agents drive; fetches its engine with npm), `net-change` (change the machine's network with an automatic roll-back unless you confirm; Linux with systemd), `dashboard` (read-only status page of the agents on 127.0.0.1:8765), `session-hygiene` (long chats slow down and bloat: trims old tool outputs from large inactive chats, never the conversation, and only when last night's chat copy is newer), `reader` (read the agents' documents in a browser, phone included; 127.0.0.1:8001 unless you open it to the network; interface in Ukrainian), `system-packages` (poppler-utils, lynx, pandoc, ffmpeg, restic through apt). Parts that need root are done by each add-on's `setup-*.sh`; without root the exact `sudo` line goes into "Still needed from you". Accounts they need: [`docs/accounts.md`](docs/accounts.md) | — | — |
 
 ## Layout
 
@@ -132,8 +159,8 @@ WSL (`wsl --install`, then everything inside it) is the Linux route and needs no
 | `addons/agent-browser/` | Headless browser the agents drive (`br`, `br-ask`) with saved recipes |
 | `addons/net-change/` | Network change with snapshot and automatic roll-back unless confirmed |
 | `addons/dashboard/` | Read-only local status page of the agents |
-| `addons/reader/` | A reader in the browser for the documents agents hand to a human (`--with-reader`) |
-| `addons/session-hygiene/` | Trims old tool outputs from large inactive chats, on top of the nightly chat copy (`--with-session-hygiene`) |
+| `addons/reader/` | A reader in the browser for the documents agents hand to a human |
+| `addons/session-hygiene/` | Trims old tool outputs from large inactive chats, on top of the nightly chat copy |
 | `docs/` | Getting started, accounts, memory system, hooks guide, coding standard, project work, and the rest of the rules |
 | `settings.template.json` | Settings template with `__CLAUDE_DIR__` placeholders |
 | `install.sh` | Bootstrap |
@@ -164,7 +191,7 @@ Mobile-bot addon adds two more (no-ops outside the bot):
 | `pdf-extract.sh <pdf> [--images] [--dpi=N]` | PDF → `.txt` (full) + `.meta.txt` + `.pages/p####.txt` + optional `.images/p####.png`. Idempotent. |
 | `html-extract.sh <html>` | HTML → `.txt` via `lynx -dump`. Plain text. |
 | `backup-chats.sh` | Daily rsync copy of Claude Code transcripts with hard-link dedup. Scheduled by `install.sh` (03:10); deletes nothing unless `--enable-cleanup`. |
-| `daily-git-snapshot.sh [REPO]` | Auto-commit uncommitted changes in REPO. Scheduled only with `install.sh --with-git-snapshot`. |
+| `daily-git-snapshot.sh [REPO]` | Auto-commit uncommitted changes in REPO. `install.sh` schedules it for the workspace when that is a git repo of its own (`--without-git-snapshot` leaves it out). |
 | `curate_memory.py` | Memory health: orphans, broken links, unresolved wikilinks. Exit 0 clean, 1 with findings. |
 | `recap_extract.py` | Extract user/assistant messages since last compaction boundary. Called by `/recap`. |
 | `proof_report.py run --sid <id> -- <cmd>` | Run a check and append its exit code to the session's report, which `hooks/proof-guard.py` counts as a run. Used by `/verify`. |

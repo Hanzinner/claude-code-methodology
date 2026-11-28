@@ -49,7 +49,7 @@ do_() { echo "  + $*"; (( dry )) || "$@"; }
 
 BEGIN="# >>> ccm offsite-backup >>>"; END="# <<< ccm offsite-backup <<<"
 strip_block() { awk -v b="$BEGIN" -v e="$END" '$0==b{s=1;next} $0==e{s=0;next} !s' ; }
-cur=$(crontab -l 2>/dev/null || true)
+cur=""; if command -v crontab >/dev/null 2>&1; then cur=$(crontab -l 2>/dev/null || true); fi   # none in Git Bash
 
 if (( uninstall )); then
     echo "uninstall: removing the cron block (scripts, keys, state and the backup data itself stay)"

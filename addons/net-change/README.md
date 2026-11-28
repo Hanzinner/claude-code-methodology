@@ -3,7 +3,8 @@
 The classic way to lock yourself out of a remote machine: edit the network config, restart networking, the new
 config is wrong, the SSH session dies, and nobody is there to undo it. `net-change` makes the undo happen without
 you: it schedules the rollback **before** the change, so even if the change kills your connection, the machine
-repairs itself in a few minutes. Optional add-on, off by default. Linux with systemd, root.
+repairs itself in a few minutes. Installed by default on Linux with systemd (`--without-net-change` leaves it out);
+the link into `/usr/local/bin` needs root.
 
 ```
 sudo net-change --dry-run -- <command>        # show what it would snapshot, run, restart and check
@@ -55,7 +56,8 @@ All optional; environment or `methodology.conf`: `CCM_NETCHANGE_FILES`, `_RESTAR
 
 ## Install
 
-`install.sh --with-net-change` copies this folder to `<claude dir>/addons/net-change/`; the system part is
+`install.sh` copies this folder to `<claude dir>/addons/net-change/` and, with root, runs the system part (without
+root its sudo line is in "Still needed from you"; not Linux or no systemd: skipped with one line):
 `sudo setup-net-change.sh [--dry-run]` (links `net-change` into `/usr/local/bin`, creates the state dir;
 `--uninstall` removes the link and keeps the state). The supervisor check in `supervisor-checks.json` warns if a
 rollback timer is left pending.

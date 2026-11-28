@@ -29,10 +29,10 @@ It runs only on top of the nightly chat copy that `install.sh` schedules by defa
 
 ## Install and run
 
-`install.sh --with-session-hygiene` copies this folder to `<claude dir>/addons/session-hygiene/`, adds one crontab line
+`install.sh` copies this folder to `<claude dir>/addons/session-hygiene/`, adds one crontab line
 (`bin/catchup-run session_hygiene daily --after 4`: from 04:00, after the chat backup; a day missed while the machine
 was off runs at the next start) and one supervisor check ("Session hygiene ran": red when the last run failed or the
-last success is older than 36 working hours). No root. Off unless you pass the flag.
+last success is older than 36 working hours). No root. Installed by default; `--without-session-hygiene` leaves it out.
 
 ```
 python3 addons/session-hygiene/session-hygiene.py --dry-run     # what it would cut, changes nothing

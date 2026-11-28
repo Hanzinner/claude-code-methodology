@@ -9,7 +9,7 @@
       "cmd": "python3 \"__CLAUDE_DIR__/addons/reader/reader-check.py\"",
       "note": "the document reader does not answer on its port (CCM_READER_PORT, default 8001). It is started by an @reboot line in the crontab; the check's own output says how to start it by hand and where its log is (~/.claude/logs/reader.log - a port already taken shows there as 'Address already in use').",
       "grace_min": 10,
-      "only_if_exists": "__CLAUDE_DIR__/addons/reader/reader-server.py"
+      "only_if_exists": "__HOME__/.claude/logs/reader.log"
     }
   ]
 }

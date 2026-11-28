@@ -2,36 +2,48 @@
 # Bootstrap installer for claude-code-methodology.
 #
 # Detects Claude Code, asks where to install (user vs project scope),
-# copies hooks/scripts/skills with path-rewriting, generates settings.json,
-# offers optional Python deps, offers optional add-ons (mobile-bot, offsite-backup, agent-browser, net-change, dashboard — each only with its flag).
+# copies hooks/scripts/skills with path-rewriting, generates settings.json and installs every part of the system,
+# the add-ons included. A part you do not want: --without-<part>. A part that needs something only you can give (a bot
+# token, storage keys, a sudo password) is installed asleep and named at the end under "Still needed from you"; a part
+# this machine cannot run (no systemd, not Linux) is named under "Skipped on this machine". Nothing fails for either.
 #
 # Usage:
 #   ./install.sh                 # interactive
 #   ./install.sh --user          # install to ~/.claude (non-interactive default)
 #   ./install.sh --project DIR   # install to DIR/.claude; the workspace goes OUTSIDE the repo: ~/claude-workspace/<DIR's name>
-#   ./install.sh --dry-run       # show what would happen, do nothing
+#   ./install.sh --dry-run       # show what would happen (every crontab line, unit, root command), do nothing
 #   ./install.sh --yes           # take every default, ask nothing (CI, scripted installs)
+#   ./install.sh --uninstall     # take it back out (with --user / --project DIR; --dry-run shows what would move)
 #   --name NAME                  # who the agents work for (shown in their hints)
 #   --workspace DIR              # folder the agents work in (journal, agent folders); with --project it may be DIR itself
 #   --timezone ZONE              # IANA zone for timestamps, e.g. Europe/Berlin
 #   --no-verify                  # skip the checks at the end
 #   --verify-all                 # also run every installed test (~5 min) instead of the quick check
-#   --enable-cleanup             # also delete trash items older than CCM_TRASH_DAYS and chat-backup copies older than 365 days (off by default)
-#   --with-releaser              # (root) release queue: a system user merges into master after gates; cron as root
-#   --with-git-guard             # put a git wrapper first in PATH: blocks destructive git in the shared workspace
-#   --with-consolidation         # daily memory consolidation + correction stats: each runs a model (your quota)
-#   --with-git-snapshot          # daily auto-commit of the workspace (it must be a git repo): every uncommitted change is saved
-#   --with-mobile-bot            # Telegram bridge to Claude Code: copy to <dir>/mobile-bot/; the system part (service, secrets file, sudoers) is setup-mobile-bot.sh (root)
-#   --with-offsite-backup        # restic backup of your files to S3-compatible storage: copy to <dir>/addons/offsite-backup/, run its setup (own crontab, no root)
-#   --with-agent-browser         # a headless browser the agents drive: copy to <dir>/addons/agent-browser/, fetch its engine (no root); service/links = setup-agent-browser.sh (root, optional)
-#   --with-net-change            # safe network changes (snapshot, apply, roll back unless confirmed): copy to <dir>/addons/net-change/; setup-net-change.sh needs root
-#   --with-dashboard             # local read-only status page of the agents (127.0.0.1:8765): copy to <dir>/addons/dashboard/, a systemd --user unit started now and after a reboot (linger; no root); no systemd: how to start it by hand
-#   --with-session-hygiene       # daily: trim old tool outputs from large inactive chat files (only sessions the nightly chat backup holds as they are; text never touched): copy to <dir>/addons/session-hygiene/ + a crontab line
-#   --with-reader                # document reader for the workspace (.md/.fb2 in the browser, 127.0.0.1:8001): copy to <dir>/addons/reader/, start it now and after a reboot (crontab, no root)
+#   --enable-cleanup             # also delete trash items older than CCM_TRASH_DAYS and chat-backup copies older than 365 days (off by default; asked)
+#   --with-consolidation         # daily memory consolidation + correction stats: each runs a model (your quota) (off by default; asked)
+#
+# Parts installed by default; each one off with --without-<part> (--with-<part> is still accepted and changes nothing):
+#   mobile-bot                   # Telegram bridge to Claude Code, in <dir>/mobile-bot/; token asked (Enter = later); the service (systemd, root) by setup-mobile-bot.sh
+#   offsite-backup               # restic backup of your files to S3-compatible storage; scheduled (own crontab block, no root) once restic.env has your keys
+#   agent-browser                # a headless browser the agents drive; fetches its engine with npm (no root); service/links = setup-agent-browser.sh (root, optional)
+#   net-change                   # safe network changes (snapshot, apply, roll back unless confirmed); Linux with systemd; links into /usr/local/bin (root)
+#   dashboard                    # local read-only status page of the agents (127.0.0.1:8765): a systemd --user unit + linger (no root); no systemd: how to start it by hand
+#   reader                       # document reader for the workspace (.md/.fb2 in the browser, 127.0.0.1:8001): started now and after a reboot (crontab, no root)
+#   session-hygiene              # daily: trim old tool outputs from large inactive chat files (only sessions the nightly chat backup holds as they are; text never touched)
+#   git-guard                    # a git wrapper first in PATH (~/.local/bin/git + a PATH block in ~/.bashrc): blocks destructive git in the shared workspace
+#   git-snapshot                 # daily auto-commit of the workspace (only when it is a git repo): every uncommitted change is saved
+#   releaser                     # release queue: a system user merges into master after gates; /etc/cron.d as root (Linux, root)
+#   system-packages              # poppler-utils, lynx, pandoc, ffmpeg (+ restic for offsite-backup) through apt-get, only the missing ones (root)
+#   --minimal                    # all of the --without-<part> at once: the core only (what a plain install did before)
 #   --no-cron                    # do not touch the crontab (also automatic for an install under a temp dir)
 #   --prune-cron                 # remove OUR crontab blocks whose install dir no longer exists, then exit
 #   --schedule-windows           # Windows (Git Bash, no crontab): register the scheduled jobs in Task Scheduler as ccm-<job> tasks
 #                                # (without it the schtasks commands are only printed); with --uninstall: remove every ccm-* task, then exit
+#
+# Root: run as root, or with sudo that needs no password, or on a terminal where sudo may ask once. Otherwise (a pipe, an
+# agent, --yes) nothing asks for a password: the exact sudo line goes into "Still needed from you".
+# A test install (CCM_TEST=1, or the install dir under a temp dir) downloads nothing, starts nothing in the background,
+# runs nothing as root and writes no crontab; it says what it would have done.
 #
 # Machine-specific settings go to <install dir>/methodology.conf (kept on re-run).
 #
@@ -47,17 +59,11 @@ YES=0
 VERIFY=1
 VERIFY_ALL=0
 CLEANUP=0
-WITH_RELEASER=0
-WITH_GIT_GUARD=0
 WITH_CONSOLIDATION=0
-WITH_GIT_SNAPSHOT=0
-WITH_MOBILE_BOT=0
-WITH_OFFSITE_BACKUP=0
-WITH_AGENT_BROWSER=0
-WITH_NET_CHANGE=0
-WITH_DASHBOARD=0
-WITH_READER=0
-WITH_SESSION_HYGIENE=0
+# the parts installed by default (--without-<part> turns one off, --minimal all of them); WITH_<PART>: "" until decided
+PARTS="mobile-bot offsite-backup agent-browser net-change dashboard reader session-hygiene git-guard git-snapshot releaser system-packages"
+part_var() { printf 'WITH_%s' "$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"; }
+MINIMAL=0
 NO_CRON=0
 PRUNE_CRON=0
 SCHEDULE_WIN=0
@@ -77,17 +83,13 @@ while [[ $# -gt 0 ]]; do
     --no-verify)   VERIFY=0 ;;
     --verify-all)  VERIFY_ALL=1 ;;
     --enable-cleanup) CLEANUP=1 ;;
-    --with-releaser) WITH_RELEASER=1 ;;
-    --with-git-guard) WITH_GIT_GUARD=1 ;;
     --with-consolidation) WITH_CONSOLIDATION=1 ;;
-    --with-git-snapshot) WITH_GIT_SNAPSHOT=1 ;;
-    --with-mobile-bot) WITH_MOBILE_BOT=1 ;;
-    --with-offsite-backup) WITH_OFFSITE_BACKUP=1 ;;
-    --with-agent-browser) WITH_AGENT_BROWSER=1 ;;
-    --with-net-change) WITH_NET_CHANGE=1 ;;
-    --with-dashboard) WITH_DASHBOARD=1 ;;
-    --with-reader) WITH_READER=1 ;;
-    --with-session-hygiene) WITH_SESSION_HYGIENE=1 ;;
+    --minimal)     MINIMAL=1 ;;
+    --with-*|--without-*)
+                   case "$1" in --without-*) p=${1#--without-} ;; *) p=${1#--with-} ;; esac; case " $PARTS " in *" $p "*) ;; *) echo "unknown flag: $1" >&2; exit 2 ;; esac
+                   v=$(part_var "$p")
+                   # --without wins over --with whatever the order; --with is the old opt-in, now the default
+                   if [[ "$1" == --without-* ]]; then eval "$v=0; LOCK_$v=1"; else eval "[[ \${LOCK_$v:-0} == 1 ]] || $v=1"; fi ;;
     --no-cron)     NO_CRON=1 ;;
     --prune-cron)  PRUNE_CRON=1 ;;
     --schedule-windows) SCHEDULE_WIN=1 ;;
@@ -101,6 +103,8 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+for p in $PARTS; do v=$(part_var "$p"); eval "[[ -n \"\${$v:-}\" ]] || $v=$(( MINIMAL ? 0 : 1 ))"; done
+part_on() { local v; v=$(part_var "$1"); eval "[[ \"\${$v}\" == 1 ]]"; }
 
 # ---- helpers -------------------------------------------------------------
 say()  { printf '\033[1;36m›\033[0m %s\n' "$*"; }
@@ -124,6 +128,35 @@ do_or_show() {  # do_or_show <cmd> <arg>... — arguments are passed as-is, neve
     "$@"
   fi
 }
+qcmd() { local s; s=$(printf '%q ' "$@"); printf '%s' "${s% }"; }   # a command line to print or to paste
+
+# What the person still has to give, and what this machine cannot run: collected on the way, printed once at the end.
+# NEEDED line = what to give -> which file/command -> what it switches on. PART_LINES = <part>\t<state>\t<detail> for
+# check-install.py (.methodology-installed/parts): on | waiting (installed, waits for a token/key/root) | skipped | off.
+NEEDED=(); SKIPPED=(); PART_LINES=()
+need()    { NEEDED+=("$1"); }
+skipped() { SKIPPED+=("$1 — $2"); }
+part_state() { PART_LINES+=("$1"$'\t'"$2"$'\t'"${3:-}"); }
+
+# Root without ever hanging on a password prompt: root already, or sudo that needs no password, or a terminal on stdin
+# and stderr (a person at the keyboard, no --yes) where sudo may ask once. A pipe, an agent, --yes: no root, the sudo
+# line goes into "Still needed from you". A test install never runs anything as root. Commands then run as `sudo -n`.
+ROOT_OK=""   # "" = not decided yet, 1 / 0
+can_root() {
+  [[ -n "$ROOT_OK" ]] && { [[ "$ROOT_OK" == 1 ]]; return; }
+  ROOT_OK=0
+  if [[ $TEST_INSTALL -eq 1 || $DRY_RUN -eq 1 ]]; then return 1; fi
+  if [[ $(id -u) -eq 0 ]]; then ROOT_OK=1; return 0; fi
+  command -v sudo >/dev/null 2>&1 || return 1
+  if sudo -n true >/dev/null 2>&1; then ROOT_OK=1; return 0; fi
+  if [[ $YES -eq 0 && -t 0 && -t 2 ]]; then
+    say "Some parts need root ($1 first); sudo asks for your password once (Ctrl-C or a wrong password = they are skipped):"
+    if sudo -v; then ROOT_OK=1; return 0; fi
+  fi
+  return 1
+}
+as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo -n "$@"; fi; }
+sudo_line() { if [[ $(id -u) -eq 0 ]]; then qcmd "$@"; else printf 'sudo %s' "$(qcmd "$@")"; fi; }
 
 # ---- which Python -------------------------------------------------------------
 # On Windows (Git Bash) `python3` is often the Microsoft Store stub: it prints "Python was not found" and exits 9009.
@@ -174,18 +207,22 @@ if [[ $ON_WINDOWS -eq 1 ]]; then
 fi
 
 # ---- --schedule-windows --uninstall: every ccm-* task of this Windows user out of Task Scheduler, then exit ----
-if [[ $UNINSTALL -eq 1 ]]; then
-  [[ $SCHEDULE_WIN -eq 1 ]] || die "--uninstall goes with --schedule-windows (it removes the ccm-* Task Scheduler tasks); the rest of an install is removed by hand (see the end of an install)"
+if [[ $UNINSTALL -eq 1 && $SCHEDULE_WIN -eq 1 ]]; then
   [[ $ON_WINDOWS -eq 1 ]] || die "--schedule-windows --uninstall: this is not Windows (Git Bash) - nothing to remove from Task Scheduler"
   UN=(); [[ $DRY_RUN -eq 1 ]] && UN=(--dry-run)
   py3 "$REPO_DIR/lib/win_schedule.py" uninstall ${UN[@]+"${UN[@]}"} && ok "Task Scheduler: ccm-* tasks removed" || die "Task Scheduler: some ccm-* tasks were not removed (above)"
   exit 0
 fi
 
+# the crontab command: under tests (CCM_TEST=1) a stand-in may take its place (CCM_CRONTAB), as CCM_SCHTASKS does for schtasks
+CRONTAB_CMD=crontab; [[ "${CCM_TEST:-}" == 1 && -n "${CCM_CRONTAB:-}" ]] && CRONTAB_CMD=$CCM_CRONTAB
+crontab_() { "$CRONTAB_CMD" "$@"; }
+have_crontab() { command -v "$CRONTAB_CMD" >/dev/null 2>&1; }
+
 # ---- --prune-cron: our marked blocks whose install dir is gone (test installs in /tmp leave them behind) ----
 if [[ $PRUNE_CRON -eq 1 ]]; then
-  command -v crontab >/dev/null 2>&1 || die "no crontab on this machine"
-  cur=$(crontab -l 2>/dev/null)
+  have_crontab || die "no crontab on this machine"
+  cur=$(crontab_ -l 2>/dev/null)
   new=$(printf '%s\n' "$cur" | py3 -c '
 import os, re, sys
 out, skip, dropped = [], False, []
@@ -199,7 +236,7 @@ for line in sys.stdin.read().split("\n"):
     out.append(line)
 sys.stderr.write("".join(f"  removing block of missing {d}\n" for d in dropped) or "  nothing to remove\n")
 print("\n".join(out).rstrip("\n"))')
-  if [[ $DRY_RUN -eq 1 ]]; then ok "dry run: crontab unchanged"; else printf '%s\n' "$new" | crontab - && ok "crontab pruned"; fi
+  if [[ $DRY_RUN -eq 1 ]]; then ok "dry run: crontab unchanged"; else printf '%s\n' "$new" | crontab_ - && ok "crontab pruned"; fi
   exit 0
 fi
 
@@ -207,9 +244,10 @@ fi
 # flock, timeout, setsid, crontab are not on a stock macOS; Git Bash on Windows lacks flock, setsid and crontab. Without
 # them nothing fails loudly (hooks under hook-safe.sh fail open, jobs are not scheduled), so name each one and what it
 # stops, then go on (warn, not die).
-# an add-on's own needs only when it is asked for (agent-browser: node, npm, a Chrome/Chromium)
-DEPS_ARGS=(); [[ $WITH_AGENT_BROWSER -eq 1 ]] && DEPS_ARGS+=(--addon agent-browser)
-DEPS_MISSING=$(py3 "$REPO_DIR/lib/deps_check.py" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"} 2>&1) || DEPS_MISSING="deps_check.py failed: $DEPS_MISSING"
+# an add-on's own needs only when it is installed (agent-browser: node, npm, a Chrome/Chromium)
+DEPS_ARGS=(); part_on agent-browser && DEPS_ARGS+=(--addon agent-browser)
+DEPS_MISSING=""
+[[ $UNINSTALL -eq 1 ]] || { DEPS_MISSING=$(py3 "$REPO_DIR/lib/deps_check.py" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"} 2>&1) || DEPS_MISSING="deps_check.py failed: $DEPS_MISSING"; }
 if [[ -n "$DEPS_MISSING" ]]; then
   warn "Some system commands are missing — the install goes on, but these parts will not work until you install them:"
   printf '%s\n' "$DEPS_MISSING" | sed 's/^/  /' >&2
@@ -221,8 +259,8 @@ HOOK_BASH=$(py3 "$REPO_DIR/lib/deps_check.py" --hook-bash 2>/dev/null | tr -d '\
 [[ -n "$HOOK_BASH" ]] && ok "hooks and scheduled .sh jobs will run under $HOOK_BASH (bash $("$HOOK_BASH" -c 'echo $BASH_VERSION' 2>/dev/null)): /bin/bash here is older than 4"
 
 # ---- detect claude-code --------------------------------------------------
-say "Detecting Claude Code…"
-if command -v claude >/dev/null 2>&1; then
+if [[ $UNINSTALL -eq 1 ]]; then :   # taking it out needs no claude
+elif say "Detecting Claude Code…"; command -v claude >/dev/null 2>&1; then
   CLAUDE_VERSION=$(claude --version 2>/dev/null | head -1 || echo unknown)
   ok "claude CLI found: $CLAUDE_VERSION"
 else
@@ -256,6 +294,113 @@ elif [[ "$SCOPE" == "project" ]]; then
   PROJECT_DIR=$(cd "$PROJECT_DIR" && pwd)   # absolute: hooks run with any cwd
   [[ $ON_WINDOWS -eq 1 ]] && PROJECT_DIR=$(cygpath -m "$PROJECT_DIR")   # C:/...: Windows Python reads this path too
   TARGET="$PROJECT_DIR/.claude"
+fi
+
+# ---- a test install? -----------------------------------------------------------
+# CCM_TEST=1, or the install dir under a temp dir: nothing downloaded, nothing started in the background, nothing run as
+# root, no crontab written (a stand-in crontab under CCM_TEST=1 is written: CCM_CRONTAB). What would be done is printed.
+is_temp() { case "$1" in /tmp/*|/var/tmp/*|"${TMPDIR:-/nonexistent}"/*) return 0 ;; esac; return 1; }
+TEST_INSTALL=0; TEST_WHY=""
+if is_temp "$TARGET"; then TEST_INSTALL=1; TEST_WHY="a temp dir"
+elif [[ "${CCM_TEST:-}" == 1 ]]; then TEST_INSTALL=1; TEST_WHY="a test install (CCM_TEST=1)"; fi
+STANDIN_CRON=0; [[ "${CCM_TEST:-}" == 1 && -n "${CCM_CRONTAB:-}" ]] && STANDIN_CRON=1
+ON_LINUX=0; [[ "$(uname -s 2>/dev/null)" == Linux && $ON_WINDOWS -eq 0 ]] && ON_LINUX=1
+SYSTEMCTL=${CCM_SYSTEMCTL:-systemctl}
+has_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }   # systemd is PID 1 here
+
+# ---- --uninstall: take our parts back out; the person's things stay; everything removed goes to the trash ----------
+if [[ $UNINSTALL -eq 1 ]]; then
+  DRYNOTE=""; [[ $DRY_RUN -eq 1 ]] && DRYNOTE=" (dry run: nothing is changed)"
+  say "Uninstalling from: $TARGET$DRYNOTE"
+  [[ -d "$TARGET" ]] || { ok "nothing to remove: $TARGET does not exist"; exit 0; }
+  # the trash: CCM_TRASH_DIR from the environment or methodology.conf, else ~/.claude-trash; one folder for this run
+  TRASH=$(CLAUDE_METHODOLOGY_CONF="$TARGET/methodology.conf" py3 "$REPO_DIR/lib/ccm_conf.py" CCM_TRASH_DIR 2>/dev/null | tr -d '\r') || TRASH=""
+  [[ -n "$TRASH" ]] || TRASH="$HOME/.claude-trash"
+  UNTRASH="$TRASH/ccm-uninstall-$(date +%Y%m%d-%H%M%S)"
+  UNSEC=$(CLAUDE_METHODOLOGY_CONF="$TARGET/methodology.conf" py3 "$REPO_DIR/lib/ccm_conf.py" CCM_SECRETS_DIR 2>/dev/null | tr -d '\r') || UNSEC=""
+  UNPY=(py3 "$REPO_DIR/lib/ccm_uninstall.py")
+  UNDRY=(); [[ $DRY_RUN -eq 1 ]] && UNDRY=(--dry-run)
+  LIVE=1; [[ $DRY_RUN -eq 1 || $TEST_INSTALL -eq 1 ]] && LIVE=0   # 0: nothing outside the files is stopped or run
+  # 1. the reader started by install.sh (no pid file: the processes whose argv names our reader-server.py)
+  if [[ -f "$TARGET/addons/reader/reader-server.py" ]]; then
+    pids=$("${UNPY[@]}" pids "$TARGET/addons/reader/reader-server.py" 2>/dev/null) || pids=""
+    if [[ -n "$pids" && $LIVE -eq 1 ]]; then kill $pids 2>/dev/null && echo "  stopped the reader (pid $pids)"
+    elif [[ -n "$pids" ]]; then echo "  would stop the reader (pid $pids)"; fi
+  fi
+  # 2. root-level parts: the exact commands; run only when this already is root (never through sudo here)
+  ROOT_CMDS=()
+  rc_add() { ROOT_CMDS+=("$(qcmd "$@")"); }
+  SYSD=/etc/systemd/system
+  if [[ -f $SYSD/ccm-mobile-bot.service ]] && grep -qF "$TARGET/mobile-bot" $SYSD/ccm-mobile-bot.service; then
+    rc_add systemctl disable --now ccm-mobile-bot.service
+    for f in $SYSD/ccm-mobile-bot.service /usr/local/sbin/ccm-bot-inbox /usr/local/sbin/ccm-bot-blocker /etc/sudoers.d/ccm-mobile-bot; do
+      [[ -e "$f" ]] && rc_add mv "$f" "$UNTRASH/_system/"
+    done
+    rc_add systemctl daemon-reload
+  fi
+  if [[ -L /usr/local/bin/net-change && "$(readlink /usr/local/bin/net-change)" == "$TARGET/addons/net-change/net-change" ]]; then
+    rc_add mv /usr/local/bin/net-change "$UNTRASH/_system/"
+  fi
+  ab=0
+  for n in br br-ask; do
+    if [[ -L /usr/local/bin/$n && "$(readlink /usr/local/bin/$n)" == "$TARGET/addons/agent-browser/$n" ]]; then rc_add mv /usr/local/bin/$n "$UNTRASH/_system/"; ab=1; fi
+  done
+  if [[ $ab -eq 1 && -f $SYSD/agent-browser.service ]] && grep -q '^Description=Headless Chrome for agents' $SYSD/agent-browser.service; then
+    rc_add systemctl disable --now agent-browser.service; rc_add mv $SYSD/agent-browser.service "$UNTRASH/_system/"; rc_add systemctl daemon-reload
+  fi
+  if [[ -f /etc/cron.d/ccm-releaser ]] && grep -qF "$TARGET/scripts/releaser.py" /etc/cron.d/ccm-releaser; then
+    rc_add mv /etc/cron.d/ccm-releaser "$UNTRASH/_system/"
+    [[ -d /var/lib/ccm-release ]] && rc_add mv /var/lib/ccm-release "$UNTRASH/_system/"
+    id releaser >/dev/null 2>&1 && rc_add userdel releaser
+  fi
+  if [[ ${#ROOT_CMDS[@]} -gt 0 ]]; then
+    ROOT_CMDS=("$(qcmd mkdir -p "$UNTRASH/_system")" "${ROOT_CMDS[@]}")
+    if [[ $LIVE -eq 1 && $(id -u) -eq 0 ]]; then
+      say "Root-level parts:"; for c in "${ROOT_CMDS[@]}"; do echo "  + $c"; eval "$c" || warn "failed: $c"; done
+    else
+      say "Root-level parts (this is not root, so they stay until you run these):"
+      for c in "${ROOT_CMDS[@]}"; do echo "  sudo $c"; done
+    fi
+  fi
+  # 3. the dashboard's systemd --user unit (its own --uninstall stops it; the unit file goes to this run's trash)
+  DUNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ccm-dashboard.service"
+  if [[ -f "$DUNIT" ]] && grep -qF "$TARGET/addons/dashboard/dashboard.py" "$DUNIT"; then
+    if [[ $LIVE -eq 1 || ( "${CCM_TEST:-}" == 1 && -n "${CCM_SYSTEMCTL:-}" && $DRY_RUN -eq 0 ) ]] && [[ -f "$TARGET/addons/dashboard/setup-dashboard.sh" ]]; then
+      CCM_TRASH_DIR="$UNTRASH/.config/systemd/user" bash "$TARGET/addons/dashboard/setup-dashboard.sh" --uninstall | grep -v 'Linger is left' || true
+    else
+      echo "  $([[ $DRY_RUN -eq 1 ]] && echo would run || echo "skipped for $TEST_WHY"): systemctl --user disable --now ccm-dashboard.service"
+    fi
+    [[ -f "$DUNIT" ]] && "${UNPY[@]}" move --home "$HOME" --trash "$UNTRASH" ${UNDRY[@]+"${UNDRY[@]}"} "$DUNIT"
+  fi
+  # 4. crontab: our block for this install dir, and the offsite-backup block when it runs scripts from here
+  if have_crontab; then
+    cur=$(crontab_ -l 2>/dev/null) || cur=""
+    if new=$(printf '%s\n' "$cur" | "${UNPY[@]}" cron-strip "$TARGET"); then
+      if [[ $DRY_RUN -eq 1 ]]; then echo "  (would remove the block(s) above from the crontab)"
+      elif [[ $TEST_INSTALL -eq 1 && $STANDIN_CRON -eq 0 ]]; then echo "  (would remove the block(s) above from the crontab; skipped for $TEST_WHY)"
+      else
+        mkdir -p "$UNTRASH" && printf '%s\n' "$cur" > "$UNTRASH/crontab.before-uninstall"
+        { [[ -z "$new" ]] || printf '%s\n' "$new"; } | crontab_ - && ok "crontab: our lines removed (the old crontab: $UNTRASH/crontab.before-uninstall)"
+      fi
+    fi
+  fi
+  # 5. Windows: the ccm-* Task Scheduler tasks
+  if [[ $ON_WINDOWS -eq 1 ]] && { [[ "${CCM_TEST:-}" != 1 ]] || [[ -n "${CCM_SCHTASKS:-}" ]]; }; then
+    py3 "$REPO_DIR/lib/win_schedule.py" uninstall ${UNDRY[@]+"${UNDRY[@]}"} || warn "Task Scheduler: some ccm-* tasks were not removed (above)"
+  fi
+  # 6. the files: ours into the trash, yours stay (lib/ccm_uninstall.py says which and why)
+  say "Files:"
+  out=$("${UNPY[@]}" files --repo "$REPO_DIR" --target "$TARGET" --home "$HOME" --trash "$UNTRASH" --scope "$SCOPE" --secrets "$UNSEC" ${UNDRY[@]+"${UNDRY[@]}"}) && rc=0 || rc=$?
+  printf '%s\n' "$out" | grep -v '^SUMMARY ' || true   # only the summary = nothing to list
+  sumline=$(printf '%s\n' "$out" | sed -n 's/^SUMMARY //p')
+  moved=$(printf '%s\n' "$sumline" | sed -n 's/.*moved=\([0-9]*\).*/\1/p'); edited=$(printf '%s\n' "$sumline" | sed -n 's/.*edited=\([0-9]*\).*/\1/p')
+  echo
+  if [[ "${moved:-0}" == 0 && "${edited:-0}" == 0 ]]; then ok "nothing of ours left in $TARGET"
+  elif [[ $DRY_RUN -eq 1 ]]; then ok "dry run: $moved item(s) would go to $UNTRASH"
+  else ok "uninstalled: $moved item(s) moved to $UNTRASH (take any of them back from there)"; fi
+  echo "  Kept: your memory, methodology.conf, your own CLAUDE.md, skills, agents and lessons, your secrets, backups, the workspace, the trash, your chats."
+  [[ $rc -eq 0 ]] || die "some files could not be moved (above)"
+  exit 0
 fi
 
 say "Installing to: $TARGET"
@@ -294,26 +439,41 @@ else
   [[ $ON_WINDOWS -eq 1 ]] && C_WS=$(cygpath -m "$C_WS")   # /c/x or C:\x -> C:/x: Windows Python reads this path
   C_TRASH="$HOME/.claude-trash"
   C_SECRETS="$HOME/.config/claude-secrets"
+  # a dry run writes it into a temp dir of its own, so everything below reads the settings it would have
+  CONF_OUT="$CONF"
   if [[ $DRY_RUN -eq 1 ]]; then
     echo "  DRY: would write $CONF (name=$C_NAME, workspace=$C_WS, timezone=$C_TZ)"
-  else
-    py3 - "$REPO_DIR/methodology.conf.template" "$CONF" "$C_NAME" "$C_WS" "$C_TRASH" "$C_SECRETS" "$C_TZ" <<'PYCONF'
+    DRY_TMP=$(mktemp -d) && [[ -d "$DRY_TMP" ]] || die "no temp dir for the dry run"
+    trap 'rm -rf "${DRY_TMP:?}"' EXIT   # the temp dir this run made
+    CONF_OUT="$DRY_TMP/methodology.conf"
+  fi
+  py3 - "$REPO_DIR/methodology.conf.template" "$CONF_OUT" "$C_NAME" "$C_WS" "$C_TRASH" "$C_SECRETS" "$C_TZ" <<'PYCONF'
 import os, shlex, sys
 src, dst, name, ws, trash, secrets, tz = sys.argv[1:]
 hb = os.path.join(os.path.expanduser("~"), ".claude", "supervisor", "heartbeat")
 text = open(src, encoding="utf-8").read()
 for key, val in (("__HUMAN_NAME__", name), ("__WORKSPACE__", ws), ("__TRASH_DIR__", trash),
-                 ("__SECRETS_DIR__", secrets), ("__TIMEZONE__", tz), ("__SUPERVISOR_HEARTBEAT__", hb)):
-    text = text.replace('"' + key + '"', shlex.quote(val) if val else '""')
+               ("__SECRETS_DIR__", secrets), ("__TIMEZONE__", tz), ("__SUPERVISOR_HEARTBEAT__", hb)):
+  text = text.replace('"' + key + '"', shlex.quote(val) if val else '""')
 open(dst, "w", encoding="utf-8").write(text)
 PYCONF
-    ok "wrote $CONF"
-  fi
+  [[ $DRY_RUN -eq 1 ]] || ok "wrote $CONF"
   do_or_show mkdir -p "$C_WS" "$C_TRASH" "$C_SECRETS"
   do_or_show chmod 700 "$C_SECRETS"
   # which project this default workspace belongs to: a second project with the same folder name gets its own
   [[ "$SCOPE" == "project" && "$C_WS" == "$def_ws" && $DRY_RUN -eq 0 ]] && echo "$PROJECT_DIR" > "$C_WS/.ccm-project"
 fi
+
+# a setting from methodology.conf. A dry run has copied nothing: the repo's lib/ reads the file it would have written.
+EFF_CONF="$CONF"; [[ $DRY_RUN -eq 1 && ! -f "$CONF" ]] && EFF_CONF="$CONF_OUT"
+conf() {
+  if [[ $DRY_RUN -eq 1 ]]; then CCM_CLAUDE_DIR="$TARGET" CLAUDE_METHODOLOGY_CONF="$EFF_CONF" py3 "$REPO_DIR/lib/ccm_conf.py" "$@"
+  else py3 "$TARGET/lib/ccm_conf.py" "$@"; fi
+}
+# the scripts a step runs: the installed copies; on a dry run nothing is copied, so the repo's own copies stand in
+if [[ $DRY_RUN -eq 1 ]]; then SCR_DIR="$REPO_DIR/scripts"; MB_DIR="$REPO_DIR/addons/mobile-bot"; AD_DIR="$REPO_DIR/addons"
+  export CLAUDE_METHODOLOGY_CONF="$EFF_CONF" CCM_CLAUDE_DIR="$TARGET"   # for those copies: the settings of this install
+else SCR_DIR="$TARGET/scripts"; MB_DIR="$TARGET/mobile-bot"; AD_DIR="$TARGET/addons"; fi
 
 # ---- backup existing -----------------------------------------------------
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
@@ -465,8 +625,9 @@ done
 # Web search keys (Tavily, Exa): asked once, empty = skip; --yes skips (or takes TAVILY_API_KEY / EXA_API_KEY from
 # the environment). Keys go to <secrets>/search.env (0600), never into the workspace. With a key and the claude CLI,
 # the server is registered right away — a key without the registration would leave the agent with no search at all.
+[[ $DRY_RUN -eq 1 ]] && echo "  DRY: would ask for Tavily / Exa keys (Enter = skip) and register the search server"
 if [[ -f "$REPO_DIR/mcp/search_mcp.py" && $DRY_RUN -eq 0 ]]; then
-  SECRETS=$(py3 "$TARGET/lib/ccm_conf.py" CCM_SECRETS_DIR); SENV="$SECRETS/search.env"
+  SECRETS=$(conf CCM_SECRETS_DIR); SENV="$SECRETS/search.env"
   t_key="${TAVILY_API_KEY:-}"; e_key="${EXA_API_KEY:-}"
   if [[ $YES -eq 0 && ! -s "$SENV" ]]; then
     echo; say "Web search for agents (optional; free tiers exist): paste keys, Enter to skip"
@@ -488,6 +649,8 @@ if [[ -f "$REPO_DIR/mcp/search_mcp.py" && $DRY_RUN -eq 0 ]]; then
     else
       warn "keys saved; register the search server once the claude CLI is installed: claude mcp add --scope user search -- $PY_CMD \"$TARGET/mcp/search_mcp.py\""
     fi
+  else
+    need "a Tavily and/or Exa API key (free tiers exist) → $SENV (TAVILY_API_KEY=..., EXA_API_KEY=...; docs/accounts.md) → web search for the agents; then ./install.sh again registers it"
   fi
 fi
 
@@ -532,6 +695,8 @@ for f in "$REPO_DIR"/code-pitfalls/*.md; do
     do_or_show cp "$f" "$TARGET/code-pitfalls/$name"
   fi
 done
+# what we gave, as given: --uninstall moves a lesson file or an agent only while it is still exactly that
+if [[ $DRY_RUN -eq 0 ]]; then py3 "$REPO_DIR/lib/ccm_uninstall.py" record --repo "$REPO_DIR" --target "$TARGET" || warn "could not record the given files (uninstall will keep them all)"; fi
 
 # ---- shared swarm files in the workspace (only what is missing; your files are never overwritten) ----
 say "Swarm files in the workspace…"
@@ -539,7 +704,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
   echo "  DRY: would copy missing files of swarm-template/ into the workspace and <agents dir>/_example-agent/"
   echo "  DRY: would put CODING-STANDARD.md, PROJECT-WORK.md, DEV-METHODOLOGY.md, PO-INTERFACE.md, WEB-PLAYBOOK.md, DOC-SLOP.md into the workspace (yours kept, ours as .new)"
 else
-  WS=$(py3 "$TARGET/lib/ccm_conf.py" CCM_WORKSPACE); AG=$(py3 "$TARGET/lib/ccm_conf.py" CCM_AGENTS_DIR)
+  WS=$(conf CCM_WORKSPACE); AG=$(conf CCM_AGENTS_DIR)
   added=0
   while IFS= read -r -d '' f; do
     rel=${f#"$REPO_DIR/swarm-template/"}
@@ -594,7 +759,7 @@ if [[ $DRY_RUN -eq 0 ]]; then
   # so the workspace goes into permissions.additionalDirectories (the agents write their journal and inboxes there)
   EXTRA_DIR=""
   if [[ "$SCOPE" == "project" ]]; then
-    EXTRA_DIR=$(py3 "$TARGET/lib/ccm_conf.py" CCM_WORKSPACE)
+    EXTRA_DIR=$(conf CCM_WORKSPACE)
     case "$EXTRA_DIR/" in "$PROJECT_DIR/"*) EXTRA_DIR="" ;; esac
   fi
   py3 - "$REPO_DIR/settings.template.json" "$SETTINGS" "$TARGET" "$MEMDIR" "$MEM_SET" "$EXTRA_DIR" "$PY_CMD" "$ON_WINDOWS" "$HOOK_BASH" <<'PYSUB'
@@ -678,22 +843,41 @@ else
   echo "  DRY: would write $SETTINGS with __CLAUDE_DIR__=$TARGET"
 fi
 
-# ---- python deps (optional) ---------------------------------------------
+# ---- system packages (part system-packages) ----------------------------------
+# poppler-utils (PDF extraction), lynx + pandoc (HTML to text/markdown), ffmpeg (video frames, voice) and, with the
+# offsite backup, restic: only the missing ones, through apt-get as root. No apt-get (macOS, Windows): the line to run.
+# Python packages (faster-whisper, yt-dlp for the phone bot) stay a pip install of your own choice.
 echo
-say "Optional Python dependencies (for document extraction, mobile-bot, etc.)"
-echo "  - poppler-utils (PDF extraction)  — system package"
-echo "  - lynx, pandoc (HTML → text/md)   — system package"
-echo "  - faster-whisper (voice)          — pip"
-echo "  - ffmpeg, yt-dlp (video)          — system + pip"
-yn=$(ask "Try to install system deps via apt now? (y/N)" "N")
-if [[ "$yn" =~ ^[Yy]$ ]]; then
-  if command -v apt-get >/dev/null 2>&1; then
-    do_or_show sudo apt-get update -qq
-    do_or_show sudo apt-get install -y poppler-utils lynx pandoc ffmpeg
+if part_on system-packages; then
+  say "System packages (PDF/HTML extraction, video frames)…"
+  PKGS=()
+  for pair in pdftotext:poppler-utils lynx:lynx pandoc:pandoc ffmpeg:ffmpeg; do
+    command -v "${pair%%:*}" >/dev/null 2>&1 || PKGS+=("${pair#*:}")
+  done
+  if part_on offsite-backup && ! command -v restic >/dev/null 2>&1; then PKGS+=(restic); fi
+  if [[ ${#PKGS[@]} -eq 0 ]]; then
+    ok "system packages: all there"; part_state system-packages on
+  elif ! command -v apt-get >/dev/null 2>&1; then
+    if [[ $ON_WINDOWS -eq 1 ]]; then why="Windows has no apt-get: winget or choco, or WSL"
+    else why="no apt-get here; macOS: brew install $(printf '%s\n' ${PKGS[@]+"${PKGS[@]}"} | sed 's/^poppler-utils$/poppler/' | paste -sd' ' -)"; fi
+    skipped "system packages (${PKGS[*]})" "$why"; part_state system-packages skipped "no apt-get"
+  elif [[ $DRY_RUN -eq 1 || $TEST_INSTALL -eq 1 ]]; then
+    tnote=""; [[ $DRY_RUN -eq 0 ]] && tnote=" (skipped for $TEST_WHY)"
+    echo "  would run as root: apt-get update -qq && apt-get install -y ${PKGS[*]}$tnote"
+    if [[ $DRY_RUN -eq 0 ]]; then skipped "system packages (${PKGS[*]})" "$TEST_WHY: nothing run as root"; part_state system-packages skipped "$TEST_WHY"; fi
+  elif can_root "system packages"; then
+    if as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq && as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ${PKGS[@]+"${PKGS[@]}"}; then
+      ok "system packages installed: ${PKGS[*]}"; part_state system-packages on
+    else
+      skipped "system packages (${PKGS[*]})" "apt-get failed (no network?); later: $(sudo_line apt-get install -y ${PKGS[@]+"${PKGS[@]}"})"
+      part_state system-packages skipped "apt-get failed"
+    fi
   else
-    warn "apt-get not available — install manually for your OS"
+    rnote=""; [[ " ${PKGS[*]} " == *" restic "* ]] && rnote=", restic for the offsite backup"
+    need "a sudo password → $(sudo_line apt-get install -y ${PKGS[@]+"${PKGS[@]}"}) → PDF/HTML extraction, video frames$rnote"
+    part_state system-packages waiting "root: apt-get install ${PKGS[*]}"
   fi
-fi
+else part_state system-packages off; fi
 
 # ---- scheduled jobs (cron) ---------------------------------------------------
 # One marked block in the user's crontab, replaced on every run (no duplicates; other lines untouched).
@@ -713,6 +897,11 @@ SH=""; [[ -n "$HOOK_BASH" ]] && SH="$(q "$HOOK_BASH") "
 if [[ $CLEANUP -eq 0 && $YES -eq 0 ]]; then
   yn=$(ask "Delete trash items (older than CCM_TRASH_DAYS) and chat-backup copies (older than 365 days) automatically, daily? (y/N)" "N")
   [[ "$yn" =~ ^[Yy]$ ]] && CLEANUP=1
+fi
+# Nothing that spends the model quota is scheduled unless asked: --with-consolidation or a "y" here.
+if [[ $WITH_CONSOLIDATION -eq 0 && $YES -eq 0 ]]; then
+  yn=$(ask "Run the daily jobs that spend your model quota (memory consolidation, correction stats)? (y/N)" "N")
+  [[ "$yn" =~ ^[Yy]$ ]] && WITH_CONSOLIDATION=1
 fi
 CRON_LINES="$CRON_BEGIN
 */10 * * * * $PY_CMD $(q "$TARGET/hooks/trash-guard.py") --measure >/dev/null 2>&1
@@ -740,18 +929,25 @@ CRON_LINES="$CRON_BEGIN
 [[ $WITH_CONSOLIDATION -eq 1 ]] && CRON_LINES="$CRON_LINES
 20 * * * * $SH$(q "$TARGET/scripts/memory_consolidation.sh") >/dev/null 2>&1
 20 * * * * $PY_CMD $(q "$TARGET/scripts/stats_corrections.py") --days 3 --after 6 >/dev/null 2>&1"
-if [[ $WITH_GIT_SNAPSHOT -eq 1 ]]; then
-  WS_SNAP=$(py3 "$TARGET/lib/ccm_conf.py" CCM_WORKSPACE)
-  git -C "$WS_SNAP" rev-parse --git-dir >/dev/null 2>&1 || warn "--with-git-snapshot: $WS_SNAP is not a git repo yet — the snapshot will log FAIL until you run git init there"
-  CRON_LINES="$CRON_LINES
+# the workspace's own repo only (its top level, not a repo it happens to sit in): a non-repo would log FAIL every night
+if part_on git-snapshot; then
+  WS_SNAP=$(conf CCM_WORKSPACE)
+  top=$(git -C "$WS_SNAP" rev-parse --show-toplevel 2>/dev/null) || top=""
+  if [[ -n "$top" && "$(cd "$top" 2>/dev/null && pwd -P)" == "$(cd "$WS_SNAP" 2>/dev/null && pwd -P)" ]]; then
+    CRON_LINES="$CRON_LINES
 0 4 * * * mkdir -p $(q "$HOME/.claude/logs") && LOG=$(q "$HOME/.claude/logs/git-snapshot.log") $SH$(q "$TARGET/scripts/daily-git-snapshot.sh") $(q "$WS_SNAP") >/dev/null 2>&1"
-fi
+    part_state git-snapshot on
+  else
+    skipped "git-snapshot (a nightly commit of the workspace)" "$WS_SNAP is not a git repo of its own: git init there, then run ./install.sh again"
+    part_state git-snapshot skipped "the workspace is not a git repo"
+  fi
+else part_state git-snapshot off; fi
 # the reader add-on is started after a reboot from here (no root, no service manager needed); install.sh starts it now too
-[[ $WITH_READER -eq 1 ]] && CRON_LINES="$CRON_LINES
+part_on reader && CRON_LINES="$CRON_LINES
 @reboot sleep 30 && mkdir -p $(q "$HOME/.claude/logs") && $PY_CMD $(q "$TARGET/addons/reader/reader-server.py") >> $(q "$HOME/.claude/logs/reader.log") 2>&1"
 # session hygiene rewrites chat files: only from 04:00 (after the 03:10 chat backup), retried hourly by catchup-run while
 # that backup is not fresh (rc 75); it touches only sessions the backup holds exactly as they are now
-[[ $WITH_SESSION_HYGIENE -eq 1 ]] && CRON_LINES="$CRON_LINES
+part_on session-hygiene && CRON_LINES="$CRON_LINES
 7 * * * * $SH$(q "$TARGET/bin/catchup-run") session_hygiene daily --after 4 -- $PY_CMD $(q "$TARGET/addons/session-hygiene/session-hygiene.py")"
 [[ $CLEANUP -eq 1 ]] && CRON_LINES="$CRON_LINES
 35 4 * * * $PY_CMD $(q "$TARGET/hooks/trash-guard.py") --clean >/dev/null 2>&1"
@@ -759,23 +955,28 @@ CRON_LINES="$CRON_LINES
 $CRON_END"
 echo
 if [[ $CLEANUP -eq 1 ]]; then say "Scheduled jobs: supervisor, quota, reports, stats, journal checks, reminders, blockers, trash size, chat backup + cleanup (on: trash, chat copies > 365 days)"
-else say "Scheduled jobs: supervisor, quota, reports, stats, journal checks, reminders, blockers, trash size, chat backup — a copy, nothing deleted (cleanup off: --enable-cleanup; model-run jobs off: --with-consolidation; workspace auto-commit off: --with-git-snapshot)"; fi
-case "$TARGET" in
-  /tmp/*|/var/tmp/*|"${TMPDIR:-/nonexistent}"/*) [[ $NO_CRON -eq 1 ]] || warn "install dir is under a temp dir — crontab left alone (a test install must not schedule jobs)"; NO_CRON=1 ;;
-esac
+else say "Scheduled jobs: supervisor, quota, reports, stats, journal checks, reminders, blockers, trash size, chat backup — a copy, nothing deleted (cleanup off: --enable-cleanup)"; fi
+[[ $WITH_CONSOLIDATION -eq 1 ]] || echo "  (the jobs that spend your model quota are off: --with-consolidation turns them on)"
+CRON_WHY=""; [[ $NO_CRON -eq 1 ]] && CRON_WHY="--no-cron"
+if [[ $TEST_INSTALL -eq 1 && $STANDIN_CRON -eq 0 ]]; then   # a test install must not schedule jobs
+  [[ $NO_CRON -eq 1 || $DRY_RUN -eq 1 ]] || warn "$TEST_WHY — crontab left alone (a test install must not schedule jobs)"
+  NO_CRON=1; [[ -n "$CRON_WHY" ]] || CRON_WHY="$TEST_WHY"
+fi
+BG_WHY="$CRON_WHY"; [[ -n "$BG_WHY" ]] || BG_WHY="$TEST_WHY"   # why nothing is started in the background
 # --schedule-windows: the same block as Task Scheduler tasks (Windows has no crontab). A temp install dir or --no-cron
 # registers nothing (a test install must not schedule jobs) - except under tests with a stand-in schtasks (CCM_SCHTASKS).
 win_sched() {   # win_sched plan|apply
   printf '%s\n' "$CRON_LINES" | py3 "$REPO_DIR/lib/win_schedule.py" "$1" --target "$TARGET" \
     --bash "$(cygpath -w "$(command -v bash)" 2>/dev/null || command -v bash)" --env "$SHIM/env.sh" --home "$HOME"
 }
-if [[ $NO_CRON -eq 1 ]]; then
-  say "crontab not touched (--no-cron or a temp install dir)"
-elif [[ $DRY_RUN -eq 1 ]]; then
-  printf '  DRY: would put into crontab:\n%s\n' "$CRON_LINES"
-elif command -v crontab >/dev/null 2>&1; then
-  { crontab -l 2>/dev/null | awk -v b="$CRON_BEGIN" -v e="$CRON_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip'
-    printf '%s\n' "$CRON_LINES"; } | crontab - && ok "crontab updated ($(crontab -l | grep -cF "$TARGET") lines)"
+if [[ $DRY_RUN -eq 1 ]]; then   # every line, also where nothing would be written
+  if [[ $NO_CRON -eq 1 ]]; then printf '  DRY: crontab (would add; skipped for %s):\n%s\n' "$CRON_WHY" "$CRON_LINES"
+  else printf '  DRY: would put into crontab:\n%s\n' "$CRON_LINES"; fi
+elif [[ $NO_CRON -eq 1 ]]; then
+  say "crontab not touched ($CRON_WHY)"
+elif have_crontab; then
+  { crontab_ -l 2>/dev/null | awk -v b="$CRON_BEGIN" -v e="$CRON_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip'
+    printf '%s\n' "$CRON_LINES"; } | crontab_ - && ok "crontab updated ($(crontab_ -l | grep -cF "$TARGET") lines)"
 else
   warn "no crontab on this machine — these scheduled jobs will not run until you add them to your scheduler by hand:"
   printf '%s\n' "$CRON_LINES" >&2
@@ -793,17 +994,16 @@ if [[ $SCHEDULE_WIN -eq 1 ]]; then
   else warn "Task Scheduler: some jobs were not registered (above) - the rest stand"; fi
 fi
 
-# ---- add-ons (each only with its own flag) -----------------------------------
-# An add-on is copied to <dir>/addons/<name>/ (mobile-bot: <dir>/mobile-bot/). Its non-root setup runs here; setup that needs
-# root runs only when this installer is root already - otherwise the exact sudo line is printed (we never call sudo here).
-# Its supervisor entries are merged into the registry by name: missing ones are added, existing ones are never touched.
-REGISTRY="$(py3 "$TARGET/lib/ccm_conf.py" CCM_SUPERVISOR_DIR 2>/dev/null || echo "$HOME/.claude/supervisor")/checks.json"
+# ---- the parts (each on unless --without-<part>) ------------------------------
+# An add-on is copied to <dir>/addons/<name>/ (mobile-bot: <dir>/mobile-bot/) and its supervisor entries are merged into
+# the registry by name (missing ones added, existing ones never touched). What a part needs from the person (a token,
+# keys, a sudo password) or what this machine lacks is collected for the end; nothing here waits for an answer it
+# cannot get. A part that needs root runs only as root, through sudo that needs no password, or after the one sudo
+# prompt on a terminal (can_root above).
+REGISTRY="$(conf CCM_SUPERVISOR_DIR 2>/dev/null || echo "$HOME/.claude/supervisor")/checks.json"
 SETUP_DRY=(); [[ $DRY_RUN -eq 1 ]] && SETUP_DRY=(--dry-run)
 ADDONS_DONE=()
-SEC=$(py3 "$TARGET/lib/ccm_conf.py" CCM_SECRETS_DIR 2>/dev/null || echo "$HOME/.config/claude-secrets")
-# Scripts to run: the installed copies - on a dry run nothing is copied, so the repo's own copies stand in.
-if [[ $DRY_RUN -eq 1 ]]; then MB_DIR="$REPO_DIR/addons/mobile-bot"; AD_DIR="$REPO_DIR/addons"
-else MB_DIR="$TARGET/mobile-bot"; AD_DIR="$TARGET/addons"; fi
+SEC=$(conf CCM_SECRETS_DIR 2>/dev/null || echo "$HOME/.config/claude-secrets")
 
 copy_addon() {  # copy_addon <name> <dest dir>
   do_or_show mkdir -p "$2"
@@ -834,102 +1034,238 @@ if added:
 print(f"  supervisor: {name}: {len(added)} check(s) added, {len(new) - len(added)} already there")
 PYMERGE
 }
-root_setup() {  # root_setup <script> <args...> — run as root, or print the exact sudo command
-  if [[ $DRY_RUN -eq 1 ]]; then bash "$@" --dry-run || warn "dry run of $(basename "$1") failed — see above"
-  elif [[ $(id -u) -eq 0 ]]; then bash "$@" || warn "$(basename "$1") failed — see above"
-  else warn "needs root, run: sudo bash $(printf '%q ' "$@")"; fi
+# root_part <part> <what it switches on> <script> <args...>: run the setup as root, or note the exact sudo line for the
+# end. RP_RC: 0 ran fine · 1 it failed · 2 waits for root · 3 not run (a dry run or a test install). Always returns 0.
+RP_RC=0
+root_part() {
+  local part="$1" what="$2"; shift 2
+  if [[ $DRY_RUN -eq 1 ]]; then
+    echo "  would run as root: $(qcmd bash "$@")"; bash "$@" --dry-run || warn "dry run of $(basename "$1") failed — see above"; RP_RC=3
+  elif [[ $TEST_INSTALL -eq 1 ]]; then
+    echo "  would run as root: $(qcmd bash "$@") (skipped for $TEST_WHY)"; skipped "$part ($what)" "$TEST_WHY: nothing run as root"; RP_RC=3
+  elif can_root "$part"; then
+    if as_root bash "$@"; then RP_RC=0
+    else warn "$(basename "$1") failed — see above"; skipped "$part ($what)" "its setup failed (above); again: $(sudo_line bash "$@")"; RP_RC=1; fi
+  else need "a sudo password → $(sudo_line bash "$@") → $what"; RP_RC=2; fi
+  return 0
+}
+rp_state() {  # rp_state <part>: the part's state from RP_RC
+  case $RP_RC in 0) part_state "$1" on ;; 1) part_state "$1" skipped "its setup failed" ;; 2) part_state "$1" waiting "root (the sudo line above)" ;;
+    *) [[ $DRY_RUN -eq 1 ]] || part_state "$1" skipped "$TEST_WHY" ;; esac
+}
+# KEY=value present and not empty in an env file (the value is never printed)
+env_has() { [[ -f "$1" ]] && py3 - "$1" "${@:2}" <<'PYHAS'
+import sys
+keys, have = sys.argv[2:], {}
+for l in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "=" in l and not l.lstrip().startswith("#"):
+        k, v = l.split("=", 1)
+        have[k.strip()] = v.strip().strip("\"'")
+sys.exit(0 if all(have.get(k) for k in keys) else 1)
+PYHAS
 }
 
-# The old y/N question is the same thing as --with-mobile-bot; asked only when nothing says otherwise.
-if [[ $WITH_MOBILE_BOT -eq 0 && $YES -eq 0 ]]; then
-  echo
-  say "Optional add-on: mobile-bot (Telegram bridge to Claude Code)"
-  yn=$(ask "Install mobile-bot? (y/N)" "N")
-  [[ "$yn" =~ ^[Yy]$ ]] && WITH_MOBILE_BOT=1
-fi
-
-if [[ $WITH_MOBILE_BOT -eq 1 ]]; then
-  echo; say "add-on mobile-bot…"
+if part_on mobile-bot; then
+  echo; say "mobile-bot (Telegram bridge to Claude Code)…"
   copy_addon mobile-bot "$TARGET/mobile-bot"
   merge_checks mobile-bot
-  ok "mobile-bot copied to $TARGET/mobile-bot"
-  warn "mobile-bot is not running yet. 1) put the bot token and your Telegram id into $SEC/mobile-bot.env (template: $TARGET/mobile-bot/.env.template, every key explained)"
-  root_setup "$MB_DIR/setup-mobile-bot.sh"
-  warn "2) then see $TARGET/mobile-bot/README.md (/setpin, optional --with-swarm for letters to agents)"
-fi
-if [[ $WITH_OFFSITE_BACKUP -eq 1 ]]; then
-  echo; say "add-on offsite-backup…"
+  MENV="$SEC/mobile-bot.env"
+  # the secrets file: from the template, mode 600, only when it is not there (never overwritten, a value never printed)
+  if [[ ! -f "$MENV" ]]; then
+    if [[ $DRY_RUN -eq 1 ]]; then echo "  DRY: would create $MENV from .env.template (mode 600)"
+    else mkdir -p "$SEC" && chmod 700 "$SEC" && ( umask 077; cp "$REPO_DIR/addons/mobile-bot/.env.template" "$MENV" ) && chmod 600 "$MENV"; fi
+  fi
+  if ! env_has "$MENV" TELEGRAM_BOT_TOKEN ALLOWED_TG_USERS && [[ $DRY_RUN -eq 0 ]]; then
+    t="${TELEGRAM_BOT_TOKEN:-}"; u="${ALLOWED_TG_USERS:-}"
+    if [[ -z "$t" && $YES -eq 0 ]]; then   # no stdin (an agent runs this) = later, not an abort under set -e
+      say "The phone bot needs a Telegram bot token (from @BotFather) and your Telegram user id: Enter = later"
+      read -r -s -p "  Telegram bot token: " t || t=""; echo
+      if [[ -n "$t" && -z "$u" ]]; then read -r -p "  Your Telegram user id (a number, from @userinfobot): " u || u=""; fi
+    fi
+    if [[ -n "$t$u" ]]; then
+      MB_TOKEN="$t" MB_USERS="$u" py3 - "$MENV" <<'PYSET' && ok "written to $MENV (mode 600)"
+import os, sys
+p, set_ = sys.argv[1], {"TELEGRAM_BOT_TOKEN": os.environ["MB_TOKEN"], "ALLOWED_TG_USERS": os.environ["MB_USERS"]}
+lines = open(p, encoding="utf-8").read().split("\n")
+for k, v in set_.items():
+    if not v:
+        continue
+    for i, l in enumerate(lines):
+        if l.split("=", 1)[0].strip() == k and not l.lstrip().startswith("#"):
+            lines[i] = f"{k}={v}"; break
+    else:
+        lines.append(f"{k}={v}")
+tmp = p + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines))
+os.replace(tmp, p)
+PYSET
+    fi
+    unset t u
+  fi
+  MB_READY=0; env_has "$MENV" TELEGRAM_BOT_TOKEN ALLOWED_TG_USERS && MB_READY=1
+  MB_ARGS=(); [[ $MB_READY -eq 1 ]] || MB_ARGS=(--no-start)   # no token yet: the unit is installed, not started
+  RP_RC=3
+  if [[ $ON_LINUX -eq 0 ]]; then
+    skipped "mobile-bot service" "a systemd service on Linux only; run the bot by hand: see $TARGET/mobile-bot/README.md"; svc=skip
+  elif [[ $DRY_RUN -eq 0 ]] && ! has_systemd; then
+    skipped "mobile-bot service" "no systemd here (a container?); run the bot by hand: see $TARGET/mobile-bot/README.md"; svc=skip
+  else root_part mobile-bot "the phone bot as a service, also after a reboot" "$MB_DIR/setup-mobile-bot.sh" ${MB_ARGS[@]+"${MB_ARGS[@]}"}; svc=run; fi
+  if [[ $MB_READY -eq 0 ]]; then
+    after=""; [[ $svc == run && $RP_RC -eq 0 ]] && after="; then: $(sudo_line systemctl enable --now ccm-mobile-bot.service)"
+    need "a Telegram bot token (@BotFather) and your Telegram user id (@userinfobot) → $MENV (TELEGRAM_BOT_TOKEN, ALLOWED_TG_USERS) → the phone bot: talk to your agents, get their reminders$after"
+    part_state mobile-bot waiting "a Telegram bot token and your user id in $MENV"
+  elif [[ $svc == skip ]]; then part_state mobile-bot skipped "no systemd service here"
+  else rp_state mobile-bot; fi
+  echo "  details: $TARGET/mobile-bot/README.md (/setpin, optional --with-swarm for letters to agents)"
+else part_state mobile-bot off; fi
+
+if part_on offsite-backup; then
+  echo; say "offsite-backup (encrypted restic backup to S3-compatible storage)…"
   copy_addon offsite-backup "$TARGET/addons/offsite-backup"
-  OB=(bash "$AD_DIR/offsite-backup/setup-offsite-backup.sh" ${SETUP_DRY[@]+"${SETUP_DRY[@]}"} --dest "$TARGET/scripts/backup")
-  [[ $NO_CRON -eq 1 ]] && OB+=(--no-cron)
-  "${OB[@]}" || warn "offsite-backup setup stopped (rc $?) — restic missing? See above; re-run the same line after fixing"
+  OB_SETUP="$TARGET/addons/offsite-backup/setup-offsite-backup.sh"
+  # its settings from this install (the add-on reads them from the environment first; a dry run has no installed lib/)
+  OB=(env CCM_CLAUDE_DIR="$TARGET" CCM_SECRETS_DIR="$SEC" bash "$AD_DIR/offsite-backup/setup-offsite-backup.sh" ${SETUP_DRY[@]+"${SETUP_DRY[@]}"} --dest "$TARGET/scripts/backup")
+  OB_KEYS=0; [[ -s "$SEC/restic.env" ]] && OB_KEYS=1
+  # scheduled only with your keys there (a backup with none would fail every hour), never by a test install: the
+  # add-on writes the real crontab itself
+  [[ $OB_KEYS -eq 1 && $NO_CRON -eq 0 && $TEST_INSTALL -eq 0 ]] || OB+=(--no-cron)
+  obrc=0; "${OB[@]}" || obrc=$?
   merge_checks offsite-backup
-  warn "offsite-backup needs your storage keys: copy restic.env.template (in $SEC) to restic.env and fill it — see $TARGET/addons/offsite-backup/README.md"
-fi
-if [[ $WITH_AGENT_BROWSER -eq 1 ]]; then
-  echo; say "add-on agent-browser…"
+  ob_state=on
+  if [[ $obrc -eq 3 ]]; then
+    ob_state=waiting
+    if command -v apt-get >/dev/null 2>&1 && part_on system-packages; then :   # restic is in the system packages line
+    else skipped "offsite-backup schedule" "restic is not installed (macOS: brew install restic); then: bash $OB_SETUP"; fi
+  elif [[ $obrc -ne 0 ]]; then
+    skipped "offsite-backup" "its setup stopped (rc $obrc, above); again: bash $OB_SETUP"; ob_state=skipped
+  fi
+  if [[ $OB_KEYS -eq 0 ]]; then
+    need "a storage account (B2, R2 or any S3) and its keys → $SEC/restic.env (from restic.env.template next to it; docs/accounts.md) → the hourly encrypted offsite backup; then: bash $OB_SETUP"
+    part_state offsite-backup waiting "storage keys in $SEC/restic.env"
+  elif [[ $ob_state == waiting ]]; then part_state offsite-backup waiting "restic"
+  elif [[ $ob_state == skipped ]]; then part_state offsite-backup skipped "its setup stopped"
+  elif [[ $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ]]; then skipped "offsite-backup schedule" "not scheduled ($BG_WHY)"; part_state offsite-backup skipped "not scheduled ($BG_WHY)"
+  else part_state offsite-backup on; fi
+else part_state offsite-backup off; fi
+
+if part_on agent-browser; then
+  echo; say "agent-browser (a headless browser the agents drive)…"
   copy_addon agent-browser "$TARGET/addons/agent-browser"
-  bash "$AD_DIR/agent-browser/install-engine.sh" ${SETUP_DRY[@]+"${SETUP_DRY[@]}"} || warn "browser engine not installed (needs node + npm) — re-run: bash $TARGET/addons/agent-browser/install-engine.sh"
   merge_checks agent-browser
-  warn "optional, root: sudo bash $TARGET/addons/agent-browser/setup-agent-browser.sh --link --browser-service   (links br into /usr/local/bin, runs a headless Chrome as a service; skip if you already run Chrome with remote debugging and set CCM_BR_CDP)"
-fi
-if [[ $WITH_NET_CHANGE -eq 1 ]]; then
-  echo; say "add-on net-change…"
+  IE="$AD_DIR/agent-browser/install-engine.sh"; IE_T="$TARGET/addons/agent-browser/install-engine.sh"
+  if [[ $DRY_RUN -eq 1 ]]; then bash "$IE" --dry-run || true
+  elif [[ $ON_WINDOWS -eq 1 ]]; then
+    skipped "agent-browser engine" "no build for Windows; in WSL it works"; part_state agent-browser skipped "no engine build for Windows"
+  elif [[ $TEST_INSTALL -eq 1 ]]; then
+    echo "  would fetch the engine with npm (skipped for $TEST_WHY: no downloads)"
+    skipped "agent-browser engine" "$TEST_WHY: no downloads"; part_state agent-browser skipped "$TEST_WHY"
+  elif ! command -v npm >/dev/null 2>&1; then
+    skipped "agent-browser engine" "no npm here (install Node.js); then: bash $IE_T"; part_state agent-browser skipped "no npm"
+  elif bash "$IE"; then part_state agent-browser on
+  else skipped "agent-browser engine" "the download failed (no network?); again: bash $IE_T"; part_state agent-browser skipped "the engine download failed"; fi
+  echo "  optional, root: sudo bash $TARGET/addons/agent-browser/setup-agent-browser.sh --link --browser-service   (br in /usr/local/bin, a headless Chrome as a service; skip it if you run Chrome with remote debugging yourself and set CCM_BR_CDP)"
+else part_state agent-browser off; fi
+
+if part_on net-change; then
+  echo; say "net-change (network changes with an automatic roll-back)…"
   copy_addon net-change "$TARGET/addons/net-change"
-  root_setup "$AD_DIR/net-change/setup-net-change.sh"
-  merge_checks net-change
-fi
-if [[ $WITH_DASHBOARD -eq 1 ]]; then
-  echo; say "add-on dashboard…"
+  # its supervisor check calls systemctl: only where net-change can run at all
+  [[ $ON_LINUX -eq 1 ]] && { [[ $DRY_RUN -eq 1 ]] || has_systemd; } && merge_checks net-change
+  if [[ $ON_LINUX -eq 0 ]]; then skipped "net-change" "Linux with systemd only (the roll-back is a systemd timer)"; part_state net-change skipped "not Linux"
+  elif [[ $DRY_RUN -eq 0 ]] && ! has_systemd; then skipped "net-change" "no systemd here (the roll-back is a systemd timer)"; part_state net-change skipped "no systemd"
+  else root_part net-change "net-change in /usr/local/bin" "$AD_DIR/net-change/setup-net-change.sh"; rp_state net-change; fi
+else part_state net-change off; fi
+
+if part_on dashboard; then
+  echo; say "dashboard (read-only status page of the agents, 127.0.0.1:8765)…"
   copy_addon dashboard "$TARGET/addons/dashboard"
-  ok "dashboard copied to $TARGET/addons/dashboard (read-only, 127.0.0.1:8765)"
   # a systemd --user unit + linger, so the page outlives this shell and a reboot; no systemd -> how to start it by hand
   DB=(bash "$AD_DIR/dashboard/setup-dashboard.sh" ${SETUP_DRY[@]+"${SETUP_DRY[@]}"} --python "$PY_CMD")
+  DB_HAND="$PY_CMD $TARGET/addons/dashboard/dashboard.py &"
   # under tests both stand-ins, never one: a real loginctl would turn linger on for whoever runs the test
-  if [[ $NO_CRON -eq 1 && ! ( "${CCM_TEST:-}" == 1 && -n "${CCM_SYSTEMCTL:-}" && -n "${CCM_LOGINCTL:-}" ) ]]; then
-    warn "dashboard not started (--no-cron or a temp install dir: nothing runs in the background). Start it: $PY_CMD $TARGET/addons/dashboard/dashboard.py &  - as a service: bash $TARGET/addons/dashboard/setup-dashboard.sh"
+  if [[ $DRY_RUN -eq 0 ]] && [[ $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ]] && [[ ! ( "${CCM_TEST:-}" == 1 && -n "${CCM_SYSTEMCTL:-}" && -n "${CCM_LOGINCTL:-}" ) ]]; then
+    warn "dashboard not started ($BG_WHY: nothing runs in the background). Start it: $DB_HAND  - as a service: bash $TARGET/addons/dashboard/setup-dashboard.sh"
+    skipped "dashboard service" "not started ($BG_WHY: nothing runs in the background)"; part_state dashboard skipped "not started ($BG_WHY)"
   else
-    "${DB[@]}" || warn "dashboard service not set up (rc $?) - see above; start it by hand: $PY_CMD $TARGET/addons/dashboard/dashboard.py &"
+    dbrc=0; dout=$("${DB[@]}" 2>&1) || dbrc=$?
+    printf '%s\n' "$dout"
+    [[ $DRY_RUN -eq 1 && ( $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ) ]] && echo "  (the dashboard service would be set up; skipped for $BG_WHY)"
+    if [[ $DRY_RUN -eq 1 ]]; then :
+    elif [[ $dbrc -ne 0 ]]; then skipped "dashboard service" "its setup failed (above); start it by hand: $DB_HAND"; part_state dashboard skipped "setup failed"
+    elif grep -q -e "no systemd on this machine" -e "user manager is not reachable" <<<"$dout"; then
+      skipped "dashboard service" "no systemd user manager here; start it by hand: $DB_HAND"; part_state dashboard skipped "no systemd user manager"
+    else part_state dashboard on; fi
+    grep -q "Run once: sudo loginctl enable-linger" <<<"$dout" && need "a sudo password → sudo loginctl enable-linger $(id -un) → the dashboard keeps running after you log out and after a reboot"
   fi
-fi
-if [[ $WITH_READER -eq 1 ]]; then
-  echo; say "add-on reader…"
+else part_state dashboard off; fi
+
+if part_on reader; then
+  echo; say "reader (documents of the workspace in the browser, 127.0.0.1:8001)…"
   copy_addon reader "$TARGET/addons/reader"
   merge_checks reader
   RD=("${PY[@]}" "$AD_DIR/reader/reader-server.py")
-  if [[ $DRY_RUN -eq 1 ]]; then echo "  DRY: would start: ${RD[*]} >> $HOME/.claude/logs/reader.log 2>&1 &"
-  elif [[ $NO_CRON -eq 1 ]]; then warn "reader not started (--no-cron or a temp install dir: nothing runs in the background). Start it: ${RD[*]} &"
-  elif py3 "$AD_DIR/reader/reader-check.py" >/dev/null 2>&1; then ok "reader already answers — left as it is"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    bgnote=""; [[ $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ]] && bgnote="  (would start; skipped for $BG_WHY)"
+    echo "  DRY: would start: ${RD[*]} >> $HOME/.claude/logs/reader.log 2>&1 &$bgnote"
+  elif [[ $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ]]; then
+    warn "reader not started ($BG_WHY: nothing runs in the background). Start it: ${RD[*]} &"
+    skipped "reader" "not started ($BG_WHY: nothing runs in the background)"; part_state reader skipped "not started ($BG_WHY)"
+  elif py3 "$AD_DIR/reader/reader-check.py" >/dev/null 2>&1; then ok "reader already answers — left as it is"; part_state reader on
   else
     mkdir -p "$HOME/.claude/logs"
     if command -v setsid >/dev/null 2>&1; then nohup setsid "${RD[@]}" >> "$HOME/.claude/logs/reader.log" 2>&1 < /dev/null &
     else nohup "${RD[@]}" >> "$HOME/.claude/logs/reader.log" 2>&1 < /dev/null & disown; fi   # no setsid (macOS, Git Bash): it outlives this installer all the same
     if py3 "$AD_DIR/reader/reader-check.py" --wait 5 >/dev/null; then
       ok "reader started: $(py3 "$AD_DIR/reader/reader-check.py" | sed 's/^reader answers: //; s#/api/last$#/#')  (after a reboot: the crontab line)"
-    else warn "reader did not start — see $HOME/.claude/logs/reader.log (port taken? set CCM_READER_PORT in methodology.conf)"; fi
+      part_state reader on
+    else
+      skipped "reader" "it did not start — see $HOME/.claude/logs/reader.log (port taken? set CCM_READER_PORT in methodology.conf)"
+      part_state reader skipped "it did not start"
+    fi
   fi
   say "  reader: this machine only by default. CCM_READER_BIND=0.0.0.0 opens it to the network with NO password — use a proxy that asks for one"
   say "  reader: a folder for documents agents leave for you to read = CCM_READER_SHARED in methodology.conf (empty = no such section)"
-fi
-if [[ $WITH_SESSION_HYGIENE -eq 1 ]]; then
-  echo; say "add-on session-hygiene…"
+else part_state reader off; fi
+
+if part_on session-hygiene; then
+  echo; say "session-hygiene (trims old tool outputs from large inactive chats)…"
   copy_addon session-hygiene "$TARGET/addons/session-hygiene"
   merge_checks session-hygiene
-  if [[ $NO_CRON -eq 1 ]]; then warn "session-hygiene: not scheduled (--no-cron or a temp install dir). By hand: $PY_CMD $TARGET/addons/session-hygiene/session-hygiene.py --dry-run"
-  else ok "session-hygiene: daily from 04:00 (crontab), log ~/.claude/cron-logs/session_hygiene.log; it waits for the nightly chat backup and never touches a session the backup does not hold as it is"; fi
-fi
+  if [[ $NO_CRON -eq 1 ]]; then
+    warn "session-hygiene: not scheduled ($BG_WHY). By hand: $PY_CMD $TARGET/addons/session-hygiene/session-hygiene.py --dry-run"
+    skipped "session-hygiene" "not scheduled ($CRON_WHY)"; part_state session-hygiene skipped "not scheduled ($CRON_WHY)"
+  else
+    ok "session-hygiene: daily from 04:00 (crontab), log ~/.claude/cron-logs/session_hygiene.log; it waits for the nightly chat backup and never touches a session the backup does not hold as it is"
+    part_state session-hygiene on
+  fi
+else part_state session-hygiene off; fi
 
-# ---- optional system parts (explicit flags only) -----------------------------
-if [[ $WITH_GIT_GUARD -eq 1 ]]; then
-  say "git guard (wrapper first in PATH)…"
-  if [[ $DRY_RUN -eq 1 ]]; then bash "$TARGET/scripts/setup-git-guard.sh" --dry-run || true
-  else bash "$TARGET/scripts/setup-git-guard.sh" --rc-file "$HOME/.bashrc" || warn "git guard setup failed — see above"; fi
-fi
-if [[ $WITH_RELEASER -eq 1 ]]; then
-  say "release queue (system user, state dir, root cron)…"
-  if [[ $DRY_RUN -eq 1 ]]; then bash "$TARGET/scripts/setup-releaser.sh" --dry-run --cron || true
-  elif [[ $(id -u) -eq 0 ]]; then bash "$TARGET/scripts/setup-releaser.sh" --cron || warn "releaser setup failed — see above"
-  else sudo bash "$TARGET/scripts/setup-releaser.sh" --owner "$(id -un)" --cron || warn "releaser setup needs root: sudo bash $TARGET/scripts/setup-releaser.sh --owner $(id -un) --cron"; fi
+if part_on git-guard; then
+  echo; say "git guard (a git wrapper first in PATH)…"
+  if [[ $ON_WINDOWS -eq 1 ]]; then skipped "git-guard" "Windows: ln -s copies there, so the wrapper cannot stand in for git"; part_state git-guard skipped "Windows"
+  elif [[ $TEST_INSTALL -eq 1 ]] && ! is_temp "$HOME"; then
+    skipped "git-guard" "$TEST_WHY with a real HOME: ~/.bashrc and ~/.local/bin left alone"; part_state git-guard skipped "$TEST_WHY"
+  elif [[ $DRY_RUN -eq 1 ]]; then bash "$SCR_DIR/setup-git-guard.sh" --dry-run --rc-file "$HOME/.bashrc" || true
+  elif bash "$SCR_DIR/setup-git-guard.sh" --rc-file "$HOME/.bashrc"; then part_state git-guard on
+  else warn "git guard setup failed — see above"; skipped "git-guard" "its setup refused (above); again: bash $TARGET/scripts/setup-git-guard.sh --rc-file ~/.bashrc"; part_state git-guard skipped "its setup refused"; fi
+else part_state git-guard off; fi
+
+if part_on releaser; then
+  echo; say "release queue (system user, state dir, root cron)…"
+  if [[ $ON_LINUX -eq 0 ]]; then skipped "releaser" "Linux only (a system user, /etc/cron.d)"; part_state releaser skipped "not Linux"
+  else
+    RL=("$SCR_DIR/setup-releaser.sh" --cron); [[ $(id -u) -eq 0 && $DRY_RUN -eq 0 ]] || RL+=(--owner "$(id -un)")
+    root_part releaser "the release queue: a system user merges into master after the gates" "${RL[@]}"; rp_state releaser
+  fi
+else part_state releaser off; fi
+
+# the parts and their state, for check-install.py (a part waiting for a key is installed, not missing)
+if [[ $DRY_RUN -eq 0 ]]; then
+  mkdir -p "$STAMP_DIR"
+  { echo "# written by install.sh: <part> <TAB> on|waiting|skipped|off <TAB> what it waits for / why"
+    for l in ${PART_LINES[@]+"${PART_LINES[@]}"}; do printf '%s\n' "$l"; done; } > "$STAMP_DIR/parts"
 fi
 
 # ---- verify: run the installed tests against the installed copies -----------
@@ -941,7 +1277,6 @@ if [[ $VERIFY -eq 1 && $DRY_RUN -eq 0 ]]; then
   echo
   say "Checking the installation item by item…"
   if out=$(py3 "$REPO_DIR/check-install.py" "${CHECK[@]}" 2>&1); then ok "$(printf '%s\n' "$out" | grep -E 'ok, .* missing' | tail -1)"
-    printf '%s\n' "$out" | sed -n '/^Accounts still/,/^$/p'   # only what is missing, each line -> docs/accounts.md
   else TESTS_FAILED=$((TESTS_FAILED + 1)); printf '%s\n' "$out" | grep -E '^MISS|missing or broken' | head -12 >&2; fi
   if [[ -f "$TARGET/scripts/supervisor.py" ]]; then
     say "One supervisor run on the fresh install…"
@@ -997,7 +1332,9 @@ fi
 
 # ---- done ---------------------------------------------------------------
 echo
-if [[ $TESTS_FAILED -gt 0 ]]; then
+if [[ $DRY_RUN -eq 1 ]]; then
+  ok "Dry run complete: nothing was changed."
+elif [[ $TESTS_FAILED -gt 0 ]]; then
   warn "Installed, but $TESTS_FAILED check(s) failed — see above. The failing mechanism may not work on this machine."
 else
   ok "Install complete."
@@ -1005,22 +1342,30 @@ fi
 [[ -z "$DEPS_MISSING" ]] || warn "Missing system commands: $(printf '%s\n' "$DEPS_MISSING" | sed -n 's/^missing: \([^ ]*\) .*/\1/p' | paste -sd' ' -) — see \"missing:\" at the top"
 [[ $VERIFY_ALL -eq 1 ]] || echo "  (quick check done; every mechanism's own test: ./install.sh --verify-all … — about 5 min)"
 if [[ $DRY_RUN -eq 0 ]]; then
-  WS_END=$(py3 "$TARGET/lib/ccm_conf.py" CCM_WORKSPACE)
+  WS_END=$(conf CCM_WORKSPACE)
   echo; say "Workspace (agent folders, mistakes journal, shared documents): $WS_END"
   if [[ "$SCOPE" == "project" ]]; then
     case "$WS_END/" in "$PROJECT_DIR/"*) echo "  (inside your project: these files show up in its git status)" ;;
       *) echo "  (outside $PROJECT_DIR, so none of it shows up in your project's git)" ;; esac
   fi
 fi
+# what only the person can give, and what this machine cannot run: the two lists, last, so they do not scroll away
+if [[ ${#NEEDED[@]} -gt 0 ]]; then
+  echo; say "Still needed from you (what to give → where it goes → what it switches on):"
+  for l in ${NEEDED[@]+"${NEEDED[@]}"}; do echo "  - $l"; done
+fi
+if [[ ${#SKIPPED[@]} -gt 0 ]]; then
+  echo; say "Skipped on this machine:"
+  for l in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "  - $l"; done
+fi
+off=""; for p in $PARTS; do part_on "$p" || off="$off $p"; done
+[[ -z "$off" ]] || echo "  (left out on request:$off)"
 echo
 echo "Next steps:"
 echo "  1) Start a new Claude Code session (existing sessions won't pick up the new config)"
 echo "  2) Later, to update: tell your agent \"update the system\" (/update)"
 echo "  3) Read $REPO_DIR/docs/getting-started.md (first day) and docs/accounts.md (optional accounts: search, backup, phone bot)"
 echo
-echo "To undo: in $TARGET, restore the *.bak-${TIMESTAMP} copies over the files they back up, and remove"
-echo "what this repo added (hooks/, scripts/, skills/, agents/deep-code-reviewer.md, code-pitfalls/, lib/, bin/, mcp/, tests/, methodology.conf, addons/, mobile-bot/,"
-echo "(add-ons: each has setup-<name>.sh --uninstall; with --with-git-guard: scripts/setup-git-guard.sh --uninstall; with --with-releaser: /etc/cron.d/ccm-releaser and the releaser user)"
-echo ".methodology-installed/), the ~/.local/bin links to bin/ and the marked block in crontab -l."
-echo "Do NOT delete $TARGET as a whole: it also holds your own Claude Code settings, memory and history."
+echo "To undo: ./install.sh --uninstall $([[ "$SCOPE" == project ]] && printf -- '--project %q' "$PROJECT_DIR" || echo --user)   (everything of ours moves to the trash; your memory,"
+echo "settings, CLAUDE.md, lessons, workspace and secrets stay; --dry-run first shows the list). The *.bak-${TIMESTAMP} copies are your earlier files."
 [[ $TESTS_FAILED -eq 0 ]] || exit 3

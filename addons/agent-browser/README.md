@@ -1,7 +1,7 @@
 # agent-browser - a real browser an agent can drive in one command
 
 `br` lets an agent open pages, read text, click and type in a **real Chrome/Chromium** (the one you point it at),
-with the failure modes made explicit. Optional add-on, off by default.
+with the failure modes made explicit. Installed by default (`install.sh --without-agent-browser` leaves it out).
 
 ## What it drives
 
@@ -31,8 +31,9 @@ sudo addons/agent-browser/setup-agent-browser.sh --link --browser-service       
 br health                                                    # -> Chrome/... - tabs: 1 - page: visible
 ```
 
-`install.sh --with-agent-browser` copies this folder to `<claude dir>/addons/agent-browser/` and runs
-`install-engine.sh`; the system part (`setup-agent-browser.sh`) is run only on an explicit flag.
+`install.sh` copies this folder to `<claude dir>/addons/agent-browser/` and runs `install-engine.sh` (no npm, no
+network, or a test install: the engine is skipped with one line, and the install goes on); the system part
+(`setup-agent-browser.sh`, root) is only printed, you run it if you want it.
 `setup-agent-browser.sh --uninstall` removes the unit and the links; it keeps the browser profile and the user.
 
 ## Commands

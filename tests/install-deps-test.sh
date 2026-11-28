@@ -43,8 +43,9 @@ fakebin() {  # fakebin <dir> <names to leave out...> - a symlink to every other 
     done
   done
 }
-inst() {  # inst <bin dir> <home> - the install as a person runs it, no questions
-  HOME="$2" PATH="$1" "$BASH" "$INSTALL" --user --yes --no-cron --no-verify --name tester --workspace "$2/ws" --timezone UTC 2>&1
+inst() {  # inst <bin dir> <home> - the install as a person runs it, no questions; --minimal: the core's own commands
+  # only (what the add-ons need - node, npm, a Chromium - is install-addons-test's)
+  HOME="$2" PATH="$1" "$BASH" "$INSTALL" --user --yes --no-cron --no-verify --minimal --name tester --workspace "$2/ws" --timezone UTC 2>&1
 }
 
 fakebin "$T/bin" flock timeout gtimeout perl setsid crontab claude
