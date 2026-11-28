@@ -49,7 +49,9 @@ jobs:
         run: |
           [ -n "$STOCK_PATH" ] && export PATH="$STOCK_PATH" CCM_BASH_CANDIDATES=""
           # macOS has no `timeout`: perl's alarm does the same everywhere (one red test must not stop the loop: no -e)
-          limit() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@"; }
+          # 300 s a file; home-isolation-test.sh runs the WHOLE suite again inside (4 at a time, each capped at 300 s; install-windows-test.sh alone took 120+ s there) and
+          # on a slow macOS runner took longer than 300 s: killed by this alarm, it named no test. It gets 900 s.
+          limit() { local s=300; case "$1 $2" in *home-isolation-test.sh*) s=900 ;; esac; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
           fails=""; n=0
           for t in tests/*-test.sh tests/*-test.py; do
             case $t in *install-windows-test.sh) continue ;; esac

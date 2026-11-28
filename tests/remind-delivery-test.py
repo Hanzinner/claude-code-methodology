@@ -19,13 +19,14 @@ open(f"{AG}/Tester/briefing.md", "w").write("# t\n")
 LOGS = f"{R}/stub-logs"; os.makedirs(LOGS)
 T0 = int(time.mktime((2026, 10, 7, 10, 0, 0, 0, 0, -1)))
 TOKEN = "".join(("1", "2", "3", ":", "x" * 6))   # built at run time: no literal that looks like a key
-P = F = 0
+P = F = S = 0
+START = time.monotonic()
 
 STUBS = {   # written by Python, no shell heredoc: nothing in them is expanded at write time
-    # TG_SPOOL=stay: the letter lies in the outbox (the bot is down); =move: a stand-in bot takes it to sent/ after 1 s
+    # TG_SPOOL=stay: the letter lies in the outbox (the bot is down); =move: a stand-in bot takes it to sent/ after 0.3 s
     "tg_reply.sh": ('#!/bin/sh\nprintf "ARGS:%s\\n" "$*" >> "$LOGS/tg.log"\ncat >> "$LOGS/tg.log"\nprintf "\\n" >> "$LOGS/tg.log"\n'
                     'n="$CCM_TG_OUTBOX/9$$_1.json"\nif [ -n "$TG_SPOOL" ]; then printf "{}" > "$n"; fi\n'
-                    'if [ "$TG_SPOOL" = move ]; then mkdir -p "$CCM_TG_OUTBOX/sent"; (sleep 1; mv "$n" "$CCM_TG_OUTBOX/sent/") >/dev/null 2>&1 & fi\n'
+                    'if [ "$TG_SPOOL" = move ]; then mkdir -p "$CCM_TG_OUTBOX/sent"; (sleep 0.3; mv "$n" "$CCM_TG_OUTBOX/sent/") >/dev/null 2>&1 & fi\n'
                     'exit "${TG_RC:-0}"\n'),
     "notify-send": '#!/bin/sh\nprintf "notify|%s|%s|%s|%s\\n" "$*" "$DBUS_SESSION_BUS_ADDRESS" "$WAYLAND_DISPLAY" "$DISPLAY" >> "$LOGS/desk.log"\nexit "${DESK_RC:-0}"\n',
     "osascript": '#!/bin/sh\nprintf "osa|%s|%s\\n" "$REMIND_TITLE" "$REMIND_TEXT" >> "$LOGS/desk.log"\n',
@@ -201,7 +202,7 @@ ok("bot down -> phone 'queued, not sent', desktop shown, channel desktop", tg_ca
    and r0["tried"]["phone"].startswith("queued, not sent") and r0["channel"] == "desktop", r0)
 
 # 13. the bot under its own account: the secrets dir is 0700 and someone else's -> still the phone
-if os.geteuid() != 0:
+if hasattr(os, "geteuid") and os.geteuid() != 0:
     s = scenario("bot-own-account", bot=BOT)
     os.chmod(f"{s}/sec", 0)
     rc, o = run(s, "--me", "15m", "own account")
@@ -212,8 +213,8 @@ if os.geteuid() != 0:
     s = scenario("bot-file-0", bot=BOT); os.chmod(f"{s}/sec/mobile-bot.env", 0)
     ok("env file unreadable (0600 of the bot's account) -> the phone", "will arrive on your phone" in run(s, "--me", "15m", "x")[1])
     os.chmod(f"{s}/sec/mobile-bot.env", 0o600)
-else:
-    ok("(running as root: the permission cases need an unprivileged user)", False, "run this test as a non-root user")
+else:   # root opens any dir, Windows has no 0700: the case can't be made here
+    S += 1; print("SKIP: the bot's own account (needs a non-root POSIX user)")
 s = scenario("bot-nofile")
 ok("no env file at all -> not the phone", "will arrive on your phone" not in run(s, "--me", "15m", "x")[1])
 
@@ -260,11 +261,23 @@ ok("tg_reply.sh --reminder -> kind reminder, private, empty label", p.returncode
 p = subprocess.run(["bash", TG_REAL, "--reminder", "../x"], input="x", capture_output=True, text=True,
                    env={"HOME": f"{R}/home", "PATH": "/usr/bin:/bin", "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_TG_OUTBOX": f"{s}/spool"})
 ok("tg_reply.sh --reminder with a path-like label -> refused", p.returncode == 2)
+# BSD date (stock macOS) has no %N: a stand-in that prints it literally, as BSD date does. The name must still be the
+# one the bot sends (<digits>_<digits>.json); a "...N_123.json" was skipped by the bot and lay in the outbox forever.
+s = scenario("tg-bsd-date", bot=BOT)
+open(f"{s}/bin/date", "w").write('#!/bin/sh\ncase "$*" in *%N*) echo 1764000000N ;; *) exec ' + (shutil.which("date", path="/usr/bin:/bin") or "/bin/date") + ' "$@" ;; esac\n')
+os.chmod(f"{s}/bin/date", 0o755)
+p = subprocess.run(["bash", TG_REAL, "--reminder"], input="bsd", capture_output=True, text=True,
+                   env={"HOME": f"{R}/home", "PATH": f"{s}/bin:{SYS}", "CLAUDE_METHODOLOGY_CONF": "/nonexistent", "CCM_TG_OUTBOX": f"{s}/spool"})
+names = [f for f in os.listdir(f"{s}/spool") if f.endswith(".json")]
+ok("tg_reply.sh under BSD date semantics: the spool name is still <digits>_<digits>.json", p.returncode == 0 and len(names) == 1
+   and __import__("re").match(r"^\d+_\d+\.json$", names[0]) is not None, (p.stderr, names))
 # remind.py through the real tg_reply.sh
 run(s, "Tester", "15m", "through the real script", tg=TG_REAL); run(s, "--fire", at=T0 + 930, tg=TG_REAL, REMIND_SPOOL_WAIT="1")
 items = [json.load(open(f"{s}/spool/{f}")) for f in os.listdir(f"{s}/spool") if f.endswith(".json")]
 ok("remind.py -> the real tg_reply.sh -> a reminder JSON labelled with the agent", any(i.get("agent") == "Tester" and i.get("kind") == "reminder"
    and i.get("text") == "through the real script" for i in items), items)
 
+took = time.monotonic() - START
+ok(f"the whole test stays quick ({took:.0f} s < 120 s): it runs 4-parallel inside home-isolation-test.sh under CI's 300 s", took < 120)
 shutil.rmtree(R, ignore_errors=True)
-print(f"remind delivery: {P} pass, {F} fail"); raise SystemExit(1 if F else 0)
+print(f"remind delivery: {P} pass, {F} fail" + (f", {S} skip" if S else "")); raise SystemExit(1 if F else 0)

@@ -238,7 +238,8 @@ def spool_stale():
 
 def spool_names():
     try:
-        return {f for f in os.listdir(_spool()) if SPOOL_NAME.match(f)}
+        # any letter, not only the names the bot sends (<digits>_<digits>.json): one it would skip stays = "not sent"
+        return {f for f in os.listdir(_spool()) if f.endswith(".json") and not f.startswith(".") and f != "map.json"}
     except OSError:
         return set()
 

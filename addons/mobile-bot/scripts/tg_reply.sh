@@ -39,7 +39,7 @@ if printf '%s' "$raw" | grep -qE -- "$SECRET_RE"; then
   echo "tg_reply: the text looks like a secret (a key/token) - not sending" >&2; exit 2
 fi
 
-name="$(date +%s%N)_$$"
+name="$(python3 -c 'import time; print(time.time_ns())')_$$"   # not date +%s%N: BSD date (macOS) prints a literal N, and the bot skips a name that is not <digits>_<digits>.json
 tmp="$SPOOL/.$name.tmp"
 A="$a" T="$raw" K="$kind" python3 -c 'import json,os,sys,time; d={"agent":os.environ["A"],"text":os.environ["T"],"ts":int(time.time())}; d.update({"kind":os.environ["K"],"private":True} if os.environ["K"] else {}); json.dump(d, sys.stdout, ensure_ascii=False)' > "$tmp"
 chmod 0644 "$tmp"

@@ -52,14 +52,20 @@ ok "0c lib/ccm_conf.py alone (no sitecustomize): its HOME follows HOME too" '[ "
 
 # Each test gets its own trap folder, so they run 4 at a time (the whole suite one by one is ~8 min) and a leak still
 # names its test.
+# A test that hangs here used to run into the inner 600 s while CI gives this whole file 300 s: CI killed it with no
+# name printed (only "failed: home-isolation-test.sh"). Each test now gets HOME_ISO_LIMIT s (300; CI gives this file 900); one that runs out is
+# named below, and the slowest three are printed.
+LIMIT=${HOME_ISO_LIMIT:-300}
+mkdir -p "$T/res"
 one() {   # one <test file>
-  local t=$1 b=${1##*/} r
+  local t=$1 b=${1##*/} r s=$SECONDS rc
   case $b in *.py) r=(python3 "$t") ;; *) r=(bash "$t") ;; esac
   mkdir -p "$TRAP/$b"
   # ccm_timeout (lib/ccm_compat.sh): a stock macOS has no `timeout` - with it the nested run was "command not found"
   # and the test passed without running anything; a shell function can't follow env, so env goes after it
-  ( cd "$T" && ccm_timeout 600 env USERPROFILE="$TRAP/$b" PYTHONPATH="$T/sim${PYTHONPATH:+:$PYTHONPATH}" \
-      HOME_ISO_PYSHIM="$REPO/lib/pyshim" CCM_REPO_DIR="$REPO" CCM_TEST=1 "${r[@]}" >/dev/null 2>&1 )
+  ( cd "$T" && ccm_timeout "$LIMIT" env USERPROFILE="$TRAP/$b" PYTHONPATH="$T/sim${PYTHONPATH:+:$PYTHONPATH}" \
+      HOME_ISO_PYSHIM="$REPO/lib/pyshim" CCM_REPO_DIR="$REPO" CCM_TEST=1 "${r[@]}" >/dev/null 2>&1 < /dev/null ); rc=$?
+  echo "$rc $((SECONDS - s))" > "$T/res/$b"
 }
 n=0
 for t in "$REPO"/tests/*-test.sh "$REPO"/tests/*-test.py; do
@@ -72,4 +78,7 @@ done
 wait
 leaks=$(cd "$TRAP" && for d in *; do [[ -d "$d" ]] || continue; got=$(cd "$d" && find . -mindepth 1 | head -5 | tr '\n' ' '); [[ -n "$got" ]] && echo "$d: $got"; done)
 ok "1 after each of $n tests the trap (the person's home as Windows Python sees it) is empty" '[ -z "$leaks" ] && [ $n -gt 0 ]' "$leaks"
+hung=$(cd "$T/res" && for f in *; do [[ -f "$f" ]] || continue; read -r rc sec < "$f"; [[ "$rc" = 124 || "$rc" = 137 ]] && echo "$f: stopped after ${sec} s"; done)
+ok "2 no test hangs under the Windows home rules (each under $LIMIT s; a hung one may leak after the check)" '[ -z "$hung" ]' "$hung"
+echo "slowest tests: $(cd "$T/res" && for f in *; do [[ -f "$f" ]] && { read -r rc sec < "$f"; echo "$sec $f"; }; done | sort -rn | head -n 3 | tr '\n' ';')"
 echo "home-isolation: $pass pass, $fail fail"; [ $fail = 0 ]
