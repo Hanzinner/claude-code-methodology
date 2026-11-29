@@ -80,7 +80,7 @@ DEFAULTS = {
     "CCM_ALARM_MODE_DIR": os.path.join(HOME, ".claude", "alarm-mode"),   # per-agent alarm mode: off/once/auto/always
     "CCM_WORK_GUARD_AGENTS": "",                      # file: agents that must not stop with open work; empty = guard off
     "CCM_STATUS_GUARD_AGENTS": "",                    # coordinators whose story-state claims need a source run; empty = off
-    "CCM_RELEASER_STATE": "/var/lib/ccm-release",     # release queue state (only with install.sh --with-releaser)
+    "CCM_RELEASER_STATE": "/var/lib/ccm-release",     # release queue state (the releaser part of install.sh)
     "CCM_SUPERVISOR_DIR": os.path.join(HOME, ".claude", "supervisor"),   # supervisor state, registry, summary
     "CCM_MECH_OWNER": "",                             # agent told when mechanism-code snapshots fail; empty = log only
     "CCM_STATS_OWNER": "",                            # agent told about stats findings; empty = files only

@@ -120,7 +120,7 @@
       "owner": "",
       "cmd": "\"__CLAUDE_DIR__/scripts/git_snapshot_2fail_check.sh\"",
       "ok_rc": [0, 3],
-      "note": "only with install.sh --with-git-snapshot; red after two failed snapshots in a row (3 = fewer than two results yet)",
+      "note": "only where install.sh scheduled the snapshot (the workspace is a git repo of its own); red after two failed snapshots in a row (3 = fewer than two results yet)",
       "only_if_exists": "__HOME__/.claude/logs/git-snapshot.log"
     },
     {

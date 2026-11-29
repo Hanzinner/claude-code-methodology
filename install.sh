@@ -299,7 +299,9 @@ fi
 # ---- a test install? -----------------------------------------------------------
 # CCM_TEST=1, or the install dir under a temp dir: nothing downloaded, nothing started in the background, nothing run as
 # root, no crontab written (a stand-in crontab under CCM_TEST=1 is written: CCM_CRONTAB). What would be done is printed.
-is_temp() { case "$1" in /tmp/*|/var/tmp/*|"${TMPDIR:-/nonexistent}"/*) return 0 ;; esac; return 1; }
+# macOS: TMPDIR ends in "/" (/var/folders/xx/T/), so "$TMPDIR"/* never matched a mktemp -d path there
+TMPD=${TMPDIR:-/nonexistent}; TMPD=${TMPD%/}; [[ -n "$TMPD" ]] || TMPD=/nonexistent
+is_temp() { case "$1" in /tmp/*|/var/tmp/*|"$TMPD"/*) return 0 ;; esac; return 1; }
 TEST_INSTALL=0; TEST_WHY=""
 if is_temp "$TARGET"; then TEST_INSTALL=1; TEST_WHY="a temp dir"
 elif [[ "${CCM_TEST:-}" == 1 ]]; then TEST_INSTALL=1; TEST_WHY="a test install (CCM_TEST=1)"; fi
@@ -642,7 +644,9 @@ if [[ -f "$REPO_DIR/mcp/search_mcp.py" && $DRY_RUN -eq 0 ]]; then
     ok "search keys written to $SENV (mode 600)"
   fi
   if [[ -s "$SENV" ]]; then
-    if command -v claude >/dev/null 2>&1; then
+    if [[ $TEST_INSTALL -eq 1 ]] && ! is_temp "$HOME"; then
+      echo "  would register the search server (claude mcp add --scope user search; skipped for $TEST_WHY with a real HOME: ~/.claude.json left alone)"
+    elif command -v claude >/dev/null 2>&1; then
       if claude mcp get search >/dev/null 2>&1; then ok "search MCP server already registered"
       elif claude mcp add --scope user search -- "${PY[@]}" "$TARGET/mcp/search_mcp.py" >/dev/null 2>&1; then ok "search MCP server registered (claude mcp add --scope user search)"
       else warn "could not register the search server: claude mcp add --scope user search -- $PY_CMD \"$TARGET/mcp/search_mcp.py\""; fi
@@ -1077,11 +1081,20 @@ if part_on mobile-bot; then
   fi
   if ! env_has "$MENV" TELEGRAM_BOT_TOKEN ALLOWED_TG_USERS && [[ $DRY_RUN -eq 0 ]]; then
     t="${TELEGRAM_BOT_TOKEN:-}"; u="${ALLOWED_TG_USERS:-}"
-    if [[ -z "$t" && $YES -eq 0 ]]; then   # no stdin (an agent runs this) = later, not an abort under set -e
+    have_t=0; env_has "$MENV" TELEGRAM_BOT_TOKEN && have_t=1
+    have_u=0; env_has "$MENV" ALLOWED_TG_USERS && have_u=1
+    # only what the file still lacks is asked; no stdin (an agent runs this) = later, not an abort under set -e
+    if [[ $YES -eq 0 && -z "$t" && $have_t -eq 0 ]]; then
       say "The phone bot needs a Telegram bot token (from @BotFather) and your Telegram user id: Enter = later"
       read -r -s -p "  Telegram bot token: " t || t=""; echo
-      if [[ -n "$t" && -z "$u" ]]; then read -r -p "  Your Telegram user id (a number, from @userinfobot): " u || u=""; fi
     fi
+    # a token is <digits>:<letters, digits, _ or ->, an id a number (several: comma-separated); anything else (a stray
+    # "n" from a script that answers an older list of questions) is not written: the part waits as before
+    if [[ -n "$t" && ! "$t" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then warn "that is not a bot token (digits:letters) - not saved, the bot waits"; t=""; fi
+    if [[ $YES -eq 0 && -z "$u" && $have_u -eq 0 ]] && [[ -n "$t" || $have_t -eq 1 ]]; then
+      read -r -p "  Your Telegram user id (a number, from @userinfobot): " u || u=""
+    fi
+    if [[ -n "$u" && ! "$u" =~ ^[0-9]+(,[0-9]+)*$ ]]; then warn "that is not a Telegram user id (a number) - not saved, the bot waits"; u=""; fi
     if [[ -n "$t$u" ]]; then
       MB_TOKEN="$t" MB_USERS="$u" py3 - "$MENV" <<'PYSET' && ok "written to $MENV (mode 600)"
 import os, sys
@@ -1130,7 +1143,7 @@ if part_on offsite-backup; then
   OB_KEYS=0; [[ -s "$SEC/restic.env" ]] && OB_KEYS=1
   # scheduled only with your keys there (a backup with none would fail every hour), never by a test install: the
   # add-on writes the real crontab itself
-  [[ $OB_KEYS -eq 1 && $NO_CRON -eq 0 && $TEST_INSTALL -eq 0 ]] || OB+=(--no-cron)
+  [[ $OB_KEYS -eq 1 && $NO_CRON -eq 0 && $TEST_INSTALL -eq 0 ]] && have_crontab || OB+=(--no-cron)
   obrc=0; "${OB[@]}" || obrc=$?
   merge_checks offsite-backup
   ob_state=on
@@ -1147,6 +1160,7 @@ if part_on offsite-backup; then
   elif [[ $ob_state == waiting ]]; then part_state offsite-backup waiting "restic"
   elif [[ $ob_state == skipped ]]; then part_state offsite-backup skipped "its setup stopped"
   elif [[ $NO_CRON -eq 1 || $TEST_INSTALL -eq 1 ]]; then skipped "offsite-backup schedule" "not scheduled ($BG_WHY)"; part_state offsite-backup skipped "not scheduled ($BG_WHY)"
+  elif ! have_crontab; then skipped "offsite-backup schedule" "no crontab here: run $TARGET/scripts/backup/backup-restic.sh from your own scheduler"; part_state offsite-backup skipped "no crontab"
   else part_state offsite-backup on; fi
 else part_state offsite-backup off; fi
 

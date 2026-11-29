@@ -1,5 +1,5 @@
 {
-  "_about": "Supervisor entry of the reader add-on. install.sh --with-reader merges it into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ is filled in when the registry is read. only_if_exists: a machine without the add-on stays at 0 problems.",
+  "_about": "Supervisor entry of the reader add-on. install.sh merges it (unless --without-reader) into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ is filled in when the registry is read. only_if_exists: a machine without the add-on stays at 0 problems.",
   "checks": [
     {
       "name": "Reader answers",

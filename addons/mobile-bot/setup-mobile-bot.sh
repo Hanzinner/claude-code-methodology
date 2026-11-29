@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# setup-mobile-bot.sh - the system side of the mobile bot add-on. NOT run by default: install.sh calls it only on
-# --with-mobile-bot. Needs root (refuses otherwise, except --dry-run). Idempotent; prints every change;
+# setup-mobile-bot.sh - the system side of the mobile bot add-on. install.sh calls it when it has root (unless
+# --without-mobile-bot), with --no-start while there is no token. Needs root (refuses otherwise, except --dry-run). Idempotent; prints every change;
 # --dry-run changes nothing; --uninstall takes the system parts back out.
 #
 # What it changes on the machine:

@@ -23,7 +23,8 @@ What is ours (moved):
     read from the repo's code at run time, minus Claude Code's own (projects, sessions, history.jsonl, ...); inside
     cache/ and logs/ only the entries our code names.
   The secrets folder: only a file that is still exactly our template (mobile-bot.env without a token, restic.env.template).
-What stays: memory, methodology.conf, settings.local.json, your CLAUDE.md, your own skills/agents/hooks, secrets,
+What stays: memory, methodology.conf, settings.local.json, the agent lists you wrote for the guards (cost_guard_agents.txt,
+work_guard_agents.txt, input-guard-mute.txt), your CLAUDE.md, your own skills/agents/hooks, secrets,
 backups, the workspace, the trash, chats. Exit 0; 1 = a move failed (the rest still moved).
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys, time
@@ -41,7 +42,9 @@ NOT_STATE = {"projects", "sessions", "history.jsonl", ".credentials.json", "file
              "settings.local.json", "CLAUDE.md", "memory", "skills", "agents", "hooks", "scripts", "lib", "bin", "mcp",
              "tests", "config", "addons", "mobile-bot", "secrets", "backups", "methodology.conf", "mobile-handoff",
              "code-pitfalls", ".methodology-installed", "schedule", "keybindings.json", "statusline.sh", "debug",
-             "local", "downloads", "telemetry", "shell-snapshots"}
+             "local", "downloads", "telemetry", "shell-snapshots",
+             # lists the person writes by hand (which agents a guard watches or mutes): their settings, like methodology.conf
+             "cost_guard_agents.txt", "work_guard_agents.txt", "input-guard-mute.txt"}
 GIT_MARK_B, GIT_MARK_E = "# >>> ccm git-guard >>>", "# <<< ccm git-guard <<<"
 BIN_MARK = "# claude-code-methodology: runs"
 

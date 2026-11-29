@@ -104,6 +104,17 @@ PATH="$T/nobin" bash "$AB/setup-offsite-backup.sh" --dry-run --no-cron > "$T/o" 
 PATH="$T/nobin" bash "$AB/setup-offsite-backup.sh" --no-cron --no-copy > "$T/o" 2>&1; rc=$?; ok "16b no restic, real run -> rc 3" '[ $rc = 3 ]'
 bash "$AB/setup-offsite-backup.sh" --bogus > "$T/o" 2>&1; ok "17 unknown flag -> rc 2" '[ $? = 2 ]'
 bash "$AB/setup-offsite-backup.sh" --dry-run --uninstall > "$T/o" 2>&1; ok "17b uninstall --dry-run -> rc 0, changes nothing" '[ $? = 0 ] && [ "$before" = "$(crontab -l 2>/dev/null | md5sum)" ]'
+# 19 under tests (CCM_TEST=1) the real crontab is never written: a crontab first on PATH logs every call
+mkdir -p "$T/cronbin"
+printf '#!/bin/sh\necho "$*" >> "%s/path-crontab.calls"\n[ "$1" = - ] && cat > /dev/null\nexit 0\n' "$T" > "$T/cronbin/crontab"
+printf '#!/bin/sh\ncase "$1" in -l) cat "%s/standin.txt" 2>/dev/null ;; -) cat > "%s/standin.txt" ;; esac\nexit 0\n' "$T" "$T" > "$T/cronbin/standin"
+chmod +x "$T/cronbin/crontab" "$T/cronbin/standin"
+CCM_TEST=1 PATH="$T/cronbin:$PATH" bash "$AB/setup-offsite-backup.sh" --no-copy > "$T/o" 2>&1; rc=$?
+ok "19 CCM_TEST=1 without CCM_CRONTAB: rc 0, the crontab on PATH never gets a write, says so (rc=$rc)" \
+   '[ $rc = 0 ] && ! grep -qx -- "-" "$T/path-crontab.calls" 2>/dev/null && grep -q "real crontab is left alone" "$T/o"'
+CCM_TEST=1 CCM_CRONTAB="$T/cronbin/standin" PATH="$T/cronbin:$PATH" bash "$AB/setup-offsite-backup.sh" --no-copy > "$T/o" 2>&1; rc=$?
+ok "19b CCM_TEST=1 with CCM_CRONTAB: the block goes to the stand-in, never to the crontab on PATH (rc=$rc)" \
+   '[ $rc = 0 ] && grep -q "^# >>> ccm offsite-backup >>>" "$T/standin.txt" && ! grep -qx -- "-" "$T/path-crontab.calls" 2>/dev/null'
 # 18 supervisor json shape
 python3 - "$AB/supervisor-checks.json" > "$T/o" 2>&1 <<'P'
 import json,sys

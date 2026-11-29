@@ -1,5 +1,5 @@
 {
-  "_about": "Supervisor entries of the mobile-bot add-on. The installer merges them into the registry on --with-mobile-bot. only_if_exists keeps a machine without the add-on at 0 problems + 0 broken. __CLAUDE_DIR__ and __HOME__ are filled when the registry is read.",
+  "_about": "Supervisor entries of the mobile-bot add-on. The installer merges them into the registry (unless --without-mobile-bot). only_if_exists keeps a machine without the add-on at 0 problems + 0 broken. __CLAUDE_DIR__ and __HOME__ are filled when the registry is read.",
   "checks": [
     {
       "name": "Mobile bot: the safety gate holds",

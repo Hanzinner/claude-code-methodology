@@ -235,11 +235,13 @@ See `memory-template/README.md` and `memory-template/examples/`.
 
 ## Optional: Telegram bridge
 
-`addons/mobile-bot/` lets you drive Claude Code from your phone — off by default, opt-in. A full working bot (`bot.py`), not a stub: text, voice (`faster-whisper`), photos, GIFs, social videos (`yt-dlp` + scene frames), documents, and location → nearby-places search via OpenStreetMap. PIN auth + user-ID allowlist + a read-only tool set.
+`addons/mobile-bot/` lets you drive Claude Code from your phone — installed by default and asleep: it does nothing until
+its secrets file has a bot token and your Telegram user id (the installer asks; Enter = later; `--without-mobile-bot`
+leaves it out). A full working bot (`bot.py`), not a stub: text, voice (`faster-whisper`), photos, GIFs, social videos (`yt-dlp` + scene frames), documents, and location → nearby-places search via OpenStreetMap. PIN auth + user-ID allowlist + a read-only tool set.
 
-**Agents:** don't set this up silently and don't bury it. If the user works from their phone, travels, or asks about remote access — surface it and ask before doing anything:
+**Agents:** don't wake it silently and don't bury it. If the user works from their phone, travels, or asks about remote access — surface it and ask before putting in a token:
 
-> *"There's an optional Telegram bridge — run Claude Code sessions from your phone, off by default. It's a remote entry point into your filesystem, guarded by a user-ID allowlist + PIN + a write-restrict hook (details in `addons/mobile-bot/README.md`). Want me to set it up?"*
+> *"There's a Telegram bridge — run Claude Code sessions from your phone; it is installed but asleep until it has a bot token. It's a remote entry point into your filesystem, guarded by a user-ID allowlist + PIN + a write-restrict hook (details in `addons/mobile-bot/README.md`). Want me to set it up?"*
 
 Only proceed on an explicit yes. Setup, defense layers, and the write allowlist are all in `addons/mobile-bot/README.md`.
 

@@ -42,15 +42,15 @@ fakebin() {  # fakebin <dir> <names to leave out...> - a symlink to every other 
 fakebin "$T/bin" claude sudo systemctl loginctl npm node nodejs crontab
 mkdir -p "$T/noapps"; export CCM_MAC_APPS="$T/noapps"
 # the stand-in crontab: one file; `crontab -l` without it = "no crontab", as the real one says
-cat > "$T/bin/crontab-standin" <<EOF
-#!/bin/sh
-f="$T/crontab.txt"
-case "\$1" in
-  -l) [ -f "\$f" ] && exec cat "\$f"; echo "no crontab for you" >&2; exit 1 ;;
-  -) cat > "\$f.new" && mv "\$f.new" "\$f" ;;   # whole after stdin ends, as the real one does
-  *) cat "\$1" > "\$f" ;;
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+f="$T_DIR/crontab.txt"
+case "$1" in
+  -l) [ -f "$f" ] && exec cat "$f"; echo "no crontab for you" >&2; exit 1 ;;
+  -) cat > "$f.new" && mv "$f.new" "$f" ;;   # whole after stdin ends, as the real one does
+  *) cat "$1" > "$f" ;;
 esac
 EOF
+} > "$T/bin/crontab-standin"
 chmod +x "$T/bin/crontab-standin"
 # claude: a stand-in that answers --version (and "mcp" with 0), so the installer goes on without asking
 printf '#!/bin/sh\n[ "$1" = --version ] && echo "9.9.9 (Claude Code)"\nexit 0\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
@@ -112,6 +112,13 @@ ok "13 piped answers in the documented order: exit 0, name/workspace taken (rc=$
 ok "14 ... the search key, the consolidation \"y\" and the bot token + id landed, none of them printed" \
    'grep -qx "TAVILY_API_KEY=tv-key" "$E/search.env" && grep -q "memory_consolidation.sh" "$T/crontab.txt" && grep -qx "TELEGRAM_BOT_TOKEN=123456:tok" "$E/mobile-bot.env" && grep -qx "ALLOWED_TG_USERS=777" "$E/mobile-bot.env" && ! grep -q "tv-key\|123456:tok" <<<"$out"'
 ok "15 ... so the bot no longer waits for its token" '! grep -q "a Telegram bot token .*→" <<<"$out"'
+
+# an answer list made for an older order of questions: its "n" lands on the bot token - it is not saved as one
+H5="$T/h5"; mkdir -p "$H5"
+out=$(printf '%s\n' "Pat" "$H5/work" "UTC" "" "" "n" "n" "n" | HOME="$H5" PATH="$T/bin" CCM_CRONTAB="$T/bin/crontab-standin" \
+      "$BASH" "$INSTALL" --user --no-verify 2>&1); rc=$?
+ok "15b a stray \"n\" on the token prompt: exit 0, not saved (the file is still the template), said so, no id asked (rc=$rc)" \
+   '[ $rc = 0 ] && cmp -s "$H5/.config/claude-secrets/mobile-bot.env" "$REPO/addons/mobile-bot/.env.template" && grep -q "not a bot token" <<<"$out" && ! grep -q "Your Telegram user id" <<<"$out" && grep -q "a Telegram bot token .*→" <<<"$out"'
 
 # ---- 3. --minimal = the core only, what a plain install did before -----------------------------------------------
 : > "$T/crontab.txt"

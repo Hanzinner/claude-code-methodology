@@ -17,7 +17,7 @@ System deps: `poppler-utils`, `lynx`, `pandoc`.
 | Script | Action |
 |--------|--------|
 | `backup-chats.sh` | Daily rsync copy of Claude Code transcripts with hard-link dedup. `install.sh` schedules it at 03:10 (log `~/.claude/logs/chat-backup.log`). Deletes nothing unless `--enable-cleanup` (then day-folders older than 365 days). |
-| `daily-git-snapshot.sh [REPO]` | Auto-commit uncommitted changes in REPO; a failed add/commit logs FAIL. Scheduled only with `install.sh --with-git-snapshot` (the workspace, 04:00, log `~/.claude/logs/git-snapshot.log`). |
+| `daily-git-snapshot.sh [REPO]` | Auto-commit uncommitted changes in REPO; a failed add/commit logs FAIL. Scheduled by `install.sh` when the workspace is a git repo of its own (04:00, log `~/.claude/logs/git-snapshot.log`). |
 | `curate_memory.py` | Memory health (orphans, broken links, unresolved wikilinks). Exit 0 if clean, 1 with findings. |
 | `recap_extract.py` | Dump user/assistant messages since the last compaction boundary. Used by `/recap`. |
 | `proof_report.py` | Run a check command and append its exit code to `~/.claude/proof-reports/<session>.jsonl`; `hooks/proof-guard.py` counts a subagent as a run only by this report. Used by `/verify`. |
@@ -69,13 +69,13 @@ Scripts of the swarm. Agent names are folder names under `CCM_AGENTS_DIR`; proje
 |--------|--------|
 | `new_project.sh (--own-repo [--profile web\|game\|tool] \| --no-code) <Name> [agent...]` | Starts a project: `release.toml`, `ROADMAP.md`, `BLOCKERS.md`, agent folders, first commit (own repo). Default agents `<Name>-HQ`, `<Name>-Dev`. |
 | `rename_agent.sh <old> <new> [--apply]` | Renames an agent in one go: folder (old name into `.aliases`), session identities, alarm mode, work-guard list, `hq =` in `release.toml`, its `AGENTS.md` row, whole-word mentions in briefings, OWNERS, the roadmap's `Lead:` line and the team's todo files; a letter to the project team. History (`[D]` lines, closed sections, the rest of the roadmap, journals, inboxes) is not rewritten. Without `--apply` only prints the plan. |
-| `releaser.py` | Release queue run by cron: per project a separate system user merges the oldest `.ready` marker into its own clone, runs the gate from `release.toml`, and on green fast-forwards `master`. Red -> `master` untouched, letter to the lead. Commands: `run`, `approve` (root), `ready <agent> "<what>"`, `status`. **Only with `install.sh --with-releaser`.** |
-| `setup-releaser.sh` | System side of the above (root): the `releaser` user, state folders, optional sudoers line (`--sudo-cmd`), `/etc/cron.d/ccm-releaser` with `--cron` (releaser every 5 min, drift nightly, stale hourly). `--dry-run`. Run by `--with-releaser`. |
+| `releaser.py` | Release queue run by cron: per project a separate system user merges the oldest `.ready` marker into its own clone, runs the gate from `release.toml`, and on green fast-forwards `master`. Red -> `master` untouched, letter to the lead. Commands: `run`, `approve` (root), `ready <agent> "<what>"`, `status`. **Set up by `install.sh` on Linux with root (`--without-releaser` leaves it out).** |
+| `setup-releaser.sh` | System side of the above (root): the `releaser` user, state folders, optional sudoers line (`--sudo-cmd`), `/etc/cron.d/ccm-releaser` with `--cron` (releaser every 5 min, drift nightly, stale hourly). `--dry-run`. Run by `install.sh` (the releaser part). |
 | `project_drift.py` | Nightly: red line for each project with code that lacks a parseable `release.toml`, a gate command, or a recent green release. Writes `drift.json`. Exit 1 when any is red. |
 | `repo_stale.py` | Hourly: uncommitted files older than 24 h in a project's own repo -> one letter per day to its lead. Commits nothing. |
 | `wt_deliver.sh <agent>` | Delivers an agent's worktree into `master`: merge master in, test, check file ownership against `<project>/OWNERS`, `--ff-only`, build. Refuses at every step without moving `master`. Settings in `<project>/deliver.conf`. |
 | `standard_version.py current\|hint\|lag` | Compares the coding standard's version with the `Standard: vN read` line in an agent's briefing; `hint` prints the changelog entries it missed. Called by `briefing-watchman.sh` when an agent's `.watchlist` has `CODING-STANDARD.md`. |
-| `setup-git-guard.sh` | Symlinks `bin/git-guard` as `git` into `~/.local/bin` (or `--system`); `--rc-file` adds a PATH block, `--uninstall`, `--dry-run`. **Only with `install.sh --with-git-guard`.** |
+| `setup-git-guard.sh` | Symlinks `bin/git-guard` as `git` into `~/.local/bin` (or `--system`); `--rc-file` adds a PATH block, `--uninstall`, `--dry-run`. **Set up by `install.sh` (`--without-git-guard` leaves it out).** |
 
 ## Layer 3 — upkeep and supervision
 
@@ -158,5 +158,5 @@ Independent review by a **different** model: a fresh `claude -p` with `--tools "
 | `rename-ref` | Rename a `.md` file and rewrite every reference to it. |
 | `secret-scan` | Find secrets in the added lines of a diff, or in whole files. |
 | `swap-live` | Replace a live script or hook atomically with a checked copy, keeping its permissions. |
-| `git-guard` | A `git` wrapper that blocks destructive verbs (`reset --hard`, `clean -f`, `branch -D`, `checkout -f`, history rewrites...) in the shared workspace repo, exit 88. Project repos of their own get the same, plus no direct moves of `master` when they sit under the release queue. With `CCM_GIT_GUARD_BLOCK_REMOTE=1` also blocks `remote add`/`set-url` and any push in the shared repo (off by default). **Only with `install.sh --with-git-guard`** (via `setup-git-guard.sh`). |
+| `git-guard` | A `git` wrapper that blocks destructive verbs (`reset --hard`, `clean -f`, `branch -D`, `checkout -f`, history rewrites...) in the shared workspace repo, exit 88. Project repos of their own get the same, plus no direct moves of `master` when they sit under the release queue. With `CCM_GIT_GUARD_BLOCK_REMOTE=1` also blocks `remote add`/`set-url` and any push in the shared repo (off by default). **Set up by `install.sh`** (via `setup-git-guard.sh`; `--without-git-guard` leaves it out). |
 | `catchup-run <name> daily\|weekly\|monthly [--after HH] -- <cmd...>` | Cron with catch-up after downtime: run from cron every hour, it starts the command only when the current day / ISO week / month has no success yet and hour `--after` has come. Records `<name>.ok` / `<name>.fail` (read by `cron_state_check.py`), output goes to a log; rc 75 from the command = "not ready, try later". One run at a time (flock). Not scheduled by the installer: you add the cron line. |

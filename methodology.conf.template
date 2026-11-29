@@ -64,7 +64,7 @@ CCM_SHARED_DOCS=""                      # proof-guard: rules every agent follows
 CCM_WORKTREES_DIR=""                    # agents' git worktrees; empty = <workspace>-wt
 CCM_DECISIONS_DIR=""                    # decision records (ADR) that code-pitfalls-hint names before an edit; empty = <workspace>/decisions
 CCM_PROMPT_REMINDERS=""                 # a file of one-line reminders printed on EVERY prompt (the rule that drifts); empty = none
-# Release queue and git guard — only with install.sh --with-releaser / --with-git-guard:
+# Release queue and git guard — installed by default (install.sh --without-releaser / --without-git-guard leaves them out):
 CCM_RELEASER_STATE="/var/lib/ccm-release"
 CCM_RELEASER_USER="releaser"
 CCM_GIT_GUARD_BLOCK_REMOTE=0            # 1 = also block remote add/set-url and push in the shared workspace repo

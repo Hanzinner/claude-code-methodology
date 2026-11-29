@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Supervisor check for the release queue (scripts/releaser.py; only present with install.sh --with-releaser): a marker
+"""Supervisor check for the release queue (scripts/releaser.py; present where install.sh set up the release queue): a marker
 <state>/queue/<Project>/*.ready older than MAX_MIN (15) = the releaser's cron does not run or is hung. Measures the age of
 the OLDEST marker, not of the state file: the state is rewritten only when something is processed, so a fresh marker
 after a quiet hour looked like "silent for 25 min" (a false alarm). Empty queue = green. No queue dir (releaser not

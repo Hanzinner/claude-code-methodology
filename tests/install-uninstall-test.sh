@@ -30,22 +30,22 @@ for d in "${dirs[@]}"; do   # every command on PATH except these (first one wins
     [[ -f "$f" && -x "$f" && ! -e "$B/$n" ]] && ln -s "$f" "$B/$n"; done
 done
 printf '#!/bin/sh\n[ "$1" = --version ] && echo "9.9.9 (Claude Code)"\nexit 0\n' > "$B/claude"
-cat > "$T/fake/crontab" <<EOF
-#!/bin/sh
-f="$T/crontab.txt"
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+f="$T_DIR/crontab.txt"
 # written whole after stdin ends, as the real one does: a pipeline from crontab -l back into crontab - must not read a truncated file
-case "\$1" in -l) [ -f "\$f" ] && exec cat "\$f"; exit 1 ;; -) cat > "\$f.new" && mv "\$f.new" "\$f" ;; *) cat "\$1" > "\$f" ;; esac
+case "$1" in -l) [ -f "$f" ] && exec cat "$f"; exit 1 ;; -) cat > "$f.new" && mv "$f.new" "$f" ;; *) cat "$1" > "$f" ;; esac
 EOF
-cat > "$T/fake/systemctl" <<EOF
-#!/bin/sh
-echo "\$*" >> "$T/systemctl.log"
-case "\$*" in *show-environment*) echo HOME=/x ;; *is-active*) echo active ;; esac
+} > "$T/fake/crontab"
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+echo "$*" >> "$T_DIR/systemctl.log"
+case "$*" in *show-environment*) echo HOME=/x ;; *is-active*) echo active ;; esac
 exit 0
 EOF
-cat > "$T/fake/loginctl" <<EOF
-#!/bin/sh
-echo "\$*" >> "$T/loginctl.log"; [ "\$1" = show-user ] && echo yes; exit 0
+} > "$T/fake/systemctl"
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+echo "$*" >> "$T_DIR/loginctl.log"; [ "$1" = show-user ] && echo yes; exit 0
 EOF
+} > "$T/fake/loginctl"
 chmod +x "$B/claude" "$T/fake/crontab" "$T/fake/systemctl" "$T/fake/loginctl"
 export CCM_CRONTAB="$T/fake/crontab" CCM_SYSTEMCTL="$T/fake/systemctl" CCM_LOGINCTL="$T/fake/loginctl"
 run() { local h="$1"; shift; HOME="$h" PATH="$B" "$BASH" "$INSTALL" "$@" </dev/null 2>&1; }

@@ -1,5 +1,5 @@
 {
-  "_about": "Supervisor entries of the offsite-backup add-on. install.sh --with-offsite-backup merges them into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ and __HOME__ are filled in when the registry is read. only_if_exists: a machine without the add-on (no backup log yet) stays at 0 problems.",
+  "_about": "Supervisor entries of the offsite-backup add-on. install.sh merges them (unless --without-offsite-backup) into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ and __HOME__ are filled in when the registry is read. only_if_exists: a machine without the add-on (no backup log yet) stays at 0 problems.",
   "checks": [
     {
       "name": "Offsite backup (hourly)",

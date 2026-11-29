@@ -1,5 +1,5 @@
 {
-  "_about": "Supervisor entry of the session-hygiene add-on. install.sh --with-session-hygiene merges it into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ and __HOME__ are filled in when the registry is read. only_if_exists: a machine without the add-on (no run logged yet) stays at 0 problems.",
+  "_about": "Supervisor entry of the session-hygiene add-on. install.sh merges it (unless --without-session-hygiene) into the registry (<supervisor dir>/checks.json). __CLAUDE_DIR__ and __HOME__ are filled in when the registry is read. only_if_exists: a machine without the add-on (no run logged yet) stays at 0 problems.",
   "checks": [
     {
       "name": "Session hygiene ran",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # setup-offsite-backup.sh - installs the offsite backup add-on: copies its scripts, checks that restic is installed, writes the
-# cron lines into the CURRENT user's crontab (a marked block; idempotent). install.sh --with-offsite-backup runs this.
+# cron lines into the CURRENT user's crontab (a marked block; idempotent). install.sh runs this (unless --without-offsite-backup).
 # Run it as the user whose files are backed up (root if you back up /root/.claude too). No root needed: nothing system-wide
 # is touched (no systemd, no sudoers, no /etc). --dry-run prints every change and makes none; --uninstall removes the cron block.
 #
@@ -49,13 +49,17 @@ do_() { echo "  + $*"; (( dry )) || "$@"; }
 
 BEGIN="# >>> ccm offsite-backup >>>"; END="# <<< ccm offsite-backup <<<"
 strip_block() { awk -v b="$BEGIN" -v e="$END" '$0==b{s=1;next} $0==e{s=0;next} !s' ; }
-cur=""; if command -v crontab >/dev/null 2>&1; then cur=$(crontab -l 2>/dev/null || true); fi   # none in Git Bash
+# the crontab: under tests (CCM_TEST=1) only a stand-in (CCM_CRONTAB) is ever written, never this machine's
+CRONTAB_CMD=crontab; CRON_W=1
+if [[ "${CCM_TEST:-}" == 1 ]]; then if [[ -n "${CCM_CRONTAB:-}" ]]; then CRONTAB_CMD=$CCM_CRONTAB; else CRON_W=0; fi; fi
+crontab_w() { if (( CRON_W )); then "$CRONTAB_CMD" -; else cat >/dev/null; echo "  (CCM_TEST=1 without CCM_CRONTAB: the real crontab is left alone)"; fi; }
+cur=""; if command -v "$CRONTAB_CMD" >/dev/null 2>&1; then cur=$("$CRONTAB_CMD" -l 2>/dev/null || true); fi   # none in Git Bash
 
 if (( uninstall )); then
     echo "uninstall: removing the cron block (scripts, keys, state and the backup data itself stay)"
     if grep -qF "$BEGIN" <<<"$cur"; then
         echo "  + remove the '$BEGIN' block from the crontab"
-        (( dry )) || { strip_block <<<"$cur" | crontab -; }
+        (( dry )) || { strip_block <<<"$cur" | crontab_w; }
     else echo "  no cron block - ok"; fi
     echo "done"; exit 0
 fi
@@ -102,7 +106,7 @@ if (( cron )); then
         echo "crontab block already up to date - ok"
     else
         echo "crontab block:"; sed 's/^/      /' <<<"$block"
-        if (( ! dry )); then { strip_block <<<"$cur"; printf '%s\n' "$block"; } | crontab -; fi
+        if (( ! dry )); then { strip_block <<<"$cur"; printf '%s\n' "$block"; } | crontab_w; fi
     fi
 else echo "cron skipped (--no-cron)"; fi
 echo "next: fill restic.env, put the passphrase in a file, run  $dest/backup-restic.sh  once by hand to see the first backup finish"

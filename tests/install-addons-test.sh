@@ -47,24 +47,24 @@ mkdir -p "$T/noapps"; export CCM_MAC_APPS="$T/noapps"
 
 # stand-ins: every call goes to a log; $T/no-manager = no user manager; $T/linger-fails = enable-linger refused
 mkdir -p "$T/fake"
-cat > "$T/fake/systemctl" <<EOF
-#!/bin/sh
-echo "\$*" >> "$T/systemctl.log"
-case "\$*" in
-  *show-environment*) [ -e "$T/no-manager" ] && exit 1; echo "HOME=/x"; exit 0 ;;
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+echo "$*" >> "$T_DIR/systemctl.log"
+case "$*" in
+  *show-environment*) [ -e "$T_DIR/no-manager" ] && exit 1; echo "HOME=/x"; exit 0 ;;
   *is-active*) echo active ;;
 esac
 exit 0
 EOF
-cat > "$T/fake/loginctl" <<EOF
-#!/bin/sh
-echo "\$*" >> "$T/loginctl.log"
-case "\$1" in
-  show-user) [ -e "$T/linger-on" ] && echo yes || echo no ;;
-  enable-linger) [ -e "$T/linger-fails" ] && { echo "Access denied" >&2; exit 1; }; touch "$T/linger-on" ;;
+} > "$T/fake/systemctl"
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+echo "$*" >> "$T_DIR/loginctl.log"
+case "$1" in
+  show-user) [ -e "$T_DIR/linger-on" ] && echo yes || echo no ;;
+  enable-linger) [ -e "$T_DIR/linger-fails" ] && { echo "Access denied" >&2; exit 1; }; touch "$T_DIR/linger-on" ;;
 esac
 exit 0
 EOF
+} > "$T/fake/loginctl"
 chmod +x "$T/fake/systemctl" "$T/fake/loginctl"
 export CCM_SYSTEMCTL="$T/fake/systemctl" CCM_LOGINCTL="$T/fake/loginctl"
 
