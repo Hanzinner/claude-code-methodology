@@ -6,7 +6,7 @@ path relative to HOME (outside HOME: _abs/<path>).
   ccm_uninstall.py files --repo R --target T --home H --trash U --scope user|project [--secrets DIR] [--dry-run]
   ccm_uninstall.py move --home H --trash U [--dry-run] PATH...     # move these paths the same way (a unit file, ...)
   ccm_uninstall.py cron-strip TARGET                               # crontab on stdin -> without our blocks for TARGET
-  ccm_uninstall.py pids PATH                                       # pids of processes whose argv has PATH as one word
+  ccm_uninstall.py pids PATH...                                    # pids of the Python processes running PATH (the server)
   ccm_uninstall.py record --repo R --target T                      # install.sh: remember the code lessons and agents it gave
 
 What is ours (moved):
@@ -16,7 +16,7 @@ What is ours (moved):
   skills/<name> for every skill of the repo; agents/<name>.md and code-pitfalls/<name>.md only when the file is
     byte for byte what we gave (now or at install time: .methodology-installed/given.sha256) - a lesson you added stays.
   CLAUDE.md only when it is our copy unchanged (CLAUDE.md.new / .changes always); .methodology-installed/ except backups/.
-  settings.json: our hook entries (command inside <T>/hooks/), env.CLAUDE_METHODOLOGY_DIR=<T>, our _comment; the old
+  settings.json: our hook entries (each <T>/hooks/<file> the command names is a hook we ship), env.CLAUDE_METHODOLOGY_DIR=<T>, our _comment; the old
     file is copied to the trash first. ~/.local/bin entries that point into <T>/bin/; the git-guard PATH block in
     ~/.bashrc when ~/.local/bin/git is our link (the old .bashrc copied to the trash).
   Our runtime state in the install dir (supervisor/, logs/, reminders/, ...): the names our code writes under ~/.claude,
@@ -34,6 +34,7 @@ try:
     import ccm_conf  # noqa: F401  (UTF-8 output on a Windows console)
 except ImportError:
     pass
+import ccm_fs
 
 CODE_DIRS = ("hooks", "scripts", "lib", "bin", "mcp", "tests", "config")
 # never runtime state of ours, even when our code names them: Claude Code's own, the person's, or handled above
@@ -44,7 +45,9 @@ NOT_STATE = {"projects", "sessions", "history.jsonl", ".credentials.json", "file
              "code-pitfalls", ".methodology-installed", "schedule", "keybindings.json", "statusline.sh", "debug",
              "local", "downloads", "telemetry", "shell-snapshots",
              # lists the person writes by hand (which agents a guard watches or mutes): their settings, like methodology.conf
-             "cost_guard_agents.txt", "work_guard_agents.txt", "input-guard-mute.txt"}
+             "cost_guard_agents.txt", "work_guard_agents.txt", "input-guard-mute.txt",
+             # the person's data: reminders they set; the supervisor folder is handled one entry at a time below
+             "reminders", "supervisor"}
 GIT_MARK_B, GIT_MARK_E = "# >>> ccm git-guard >>>", "# <<< ccm git-guard <<<"
 BIN_MARK = "# claude-code-methodology: runs"
 
@@ -63,6 +66,34 @@ def same(a, b):
 
 def norm(p):
     return os.path.normpath(p).replace("\\", "/")
+
+
+def spellings(p):
+    """a path as given and as resolved: ~/.claude may be a symlink (macOS: /var is /private/var), and a setup script
+    that wrote readlink -f into a link or a unit names the resolved one"""
+    p = norm(p).rstrip("/")
+    return tuple(dict.fromkeys((p, norm(os.path.realpath(p)).rstrip("/"))))
+
+
+def under(path, roots):
+    path = norm(path)
+    return any(path == r or path.startswith(r + "/") for r in roots)
+
+
+def repo_hooks(repo, target):
+    """the hook file names that are ours: in the repo now, or given by an earlier install (given.sha256 keeps them)"""
+    names = set(os.listdir(os.path.join(repo, "hooks"))) if os.path.isdir(os.path.join(repo, "hooks")) else set()
+    return names | {k.split("/", 1)[1] for k in given(target) if k.startswith("hooks/")}
+
+
+def our_hook_command(cmd, roots, names):
+    """a settings.json hook command is ours when every <T>/hooks/<file> it names is a hook of ours; a command that
+    names a hook of the person's own (even wrapped in our hook-safe.sh) is theirs"""
+    c = norm(cmd)
+    found = []
+    for r in roots:
+        found += re.findall(re.escape(r + "/hooks/") + r'([^"\'\s/]+)', c)
+    return bool(found) and all(f in names for f in found)
 
 
 class Mover:
@@ -150,7 +181,14 @@ def state_names(repo):
     return names | EXTRA_STATE
 
 
-def edit_settings(path, target, mv, notes):
+def hook_roots(target):   # the install dir as a hook command may spell it: plain, resolved, shell-escaped inside "..."
+    out = []
+    for t in spellings(target):
+        out += [t, t.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")]
+    return tuple(dict.fromkeys(out))
+
+
+def edit_settings(path, target, mv, notes, repo):
     try:
         s = json.load(open(path, encoding="utf-8"))
     except (OSError, ValueError):
@@ -158,12 +196,12 @@ def edit_settings(path, target, mv, notes):
     if not isinstance(s, dict):
         return
     t = norm(target).rstrip("/")
-    marks = (t + "/hooks/", t.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + "/hooks/")
+    roots, names = hook_roots(target), repo_hooks(repo, target)
     n = 0
     hooks = {}
     for ev, groups in (s.get("hooks") or {}).items():
         for g in groups if isinstance(groups, list) else []:
-            keep = [h for h in g.get("hooks", []) if not any(m in norm(h.get("command", "")) for m in marks)]
+            keep = [h for h in g.get("hooks", []) if not our_hook_command(h.get("command", ""), roots, names)]
             n += len(g.get("hooks", [])) - len(keep)
             if keep:
                 hooks.setdefault(ev, []).append({**g, "hooks": keep})
@@ -175,7 +213,7 @@ def edit_settings(path, target, mv, notes):
             new.pop("hooks")
     env = dict(s.get("env") or {}) if isinstance(s.get("env"), dict) else None
     envn = 0
-    if env is not None and norm(str(env.get("CLAUDE_METHODOLOGY_DIR", ""))).rstrip("/") == t:
+    if env is not None and norm(str(env.get("CLAUDE_METHODOLOGY_DIR", "") or "-")).rstrip("/") in spellings(t):
         env.pop("CLAUDE_METHODOLOGY_DIR"); envn = 1
         if env:
             new["env"] = env
@@ -194,11 +232,58 @@ def edit_settings(path, target, mv, notes):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(new, f, indent=2); f.write("\n")
-    os.replace(tmp, path)
+    ccm_fs.replace(tmp, path)
+
+
+def our_check_names(repo):   # every supervisor check this repo ships: the core template and each add-on's
+    names = set()
+    for f in [os.path.join(repo, "config", "supervisor-checks.template.json")] + sorted(
+            os.path.join(repo, "addons", d, "supervisor-checks.json") for d in os.listdir(os.path.join(repo, "addons"))):
+        try:
+            names |= {c.get("name") for c in json.load(open(f, encoding="utf-8")).get("checks", [])}
+        except (OSError, ValueError):
+            pass
+    return names
+
+
+def supervisor_dir(d, repo, mv, notes, left):
+    """the supervisor's own files move; in checks.json only our entries go - a check the person added stays"""
+    if not os.path.isdir(d):
+        return
+    for f in sorted(os.listdir(d)):
+        if f != "checks.json":
+            mv.mv(os.path.join(d, f))
+    reg = os.path.join(d, "checks.json")
+    if not os.path.isfile(reg):
+        return
+    try:
+        data = json.load(open(reg, encoding="utf-8"))
+        checks = data.get("checks", []) if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        checks = None
+    if not isinstance(checks, list):
+        left.append((reg, "not a registry this uninstall can read"))
+        return
+    ours = our_check_names(repo)
+    theirs = [c for c in checks if not (isinstance(c, dict) and c.get("name") in ours)]
+    if not theirs:
+        mv.mv(reg)
+        return
+    if len(theirs) == len(checks):   # only the person's entries left: nothing of ours here
+        return
+    notes.append(f"{reg}: {len(checks) - len(theirs)} check(s) of ours removed, your {len(theirs)} kept (the old file is in the trash)")
+    if mv.dry:
+        return
+    mv.copy(reg, ".before-uninstall")
+    tmp = reg + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({**data, "checks": theirs}, fh, indent=2, ensure_ascii=False); fh.write("\n")
+    ccm_fs.replace(tmp, reg)
 
 
 def cmd_files(a):
     repo, target, home = norm(a.repo), norm(a.target), norm(a.home)
+    tgs = spellings(target)
     mv = Mover(home, a.trash, a.dry_run)
     left, notes = [], []
     gv = given(target)
@@ -280,7 +365,7 @@ def cmd_files(a):
             mv.mv(os.path.join(sec, f))
     settings = os.path.join(target, "settings.json")
     if os.path.isfile(settings):
-        edit_settings(settings, target, mv, notes)
+        edit_settings(settings, target, mv, notes, repo)
     # ~/.local/bin: our links (and the small scripts that stand in for a link where ln -s copies), then the git-guard block
     lb = os.path.join(home, ".local", "bin")
     git_ours = False
@@ -289,13 +374,13 @@ def cmd_files(a):
             p = os.path.join(lb, f)
             if os.path.islink(p):
                 to = norm(os.path.join(lb, os.readlink(p)))
-                ours = to.startswith(target + "/bin/")
+                ours = under(to, [r + "/bin" for r in tgs]) or under(os.path.realpath(p), [r + "/bin" for r in tgs])
             else:
                 try:
                     head = open(p, encoding="utf-8", errors="ignore").read(400)
                 except OSError:
                     head = ""
-                ours = BIN_MARK in head and (target + "/bin/") in norm(head)
+                ours = BIN_MARK in head and any((r + "/bin/") in norm(head) for r in tgs)
             if ours:
                 git_ours = git_ours or f == "git"
                 mv.mv(p)
@@ -320,6 +405,7 @@ def cmd_files(a):
     if a.scope == "user" or target != norm(os.path.join(home, ".claude")):
         for n in sorted(state_names(repo)):
             mv.mv(os.path.join(target, n))
+        supervisor_dir(os.path.join(target, "supervisor"), repo, mv, notes, left)
     # folders that are empty now (ours only; agents/ and skills/ are Claude Code's and stay)
     if not mv.dry:
         for sub in list(sources) + ["addons", "code-pitfalls", ".methodology-installed", "cache", "logs"]:
@@ -380,7 +466,7 @@ def cmd_cron_strip(a):
             block.append(line)
             end = ours_e if kind == "ours" else "# <<< ccm offsite-backup <<<"
             if line == end:
-                if kind == "ours" or any((t + "/") in l for l in block[1:-1]):
+                if kind == "ours" or any((r + "/") in l for l in block[1:-1] for r in spellings(t)):
                     removed += len(block)
                     print(f"  crontab: the {'methodology' if kind == 'ours' else 'offsite-backup'} block ({len(block)} lines)", file=sys.stderr)
                 else:
@@ -394,23 +480,34 @@ def cmd_cron_strip(a):
     return 0 if removed else 3
 
 
+def server_argv(argv, want):
+    """the reader server itself: a Python started with the script as its first non-option argument, as install.sh and
+    the @reboot line start it - not an editor or a pager that has the same file open"""
+    if not argv or not re.match(r"^python[0-9.]*(\.exe)?$|^py(\.exe)?$", os.path.basename(argv[0])):
+        return False
+    rest = [x for x in argv[1:] if x]
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    return bool(rest) and rest[0] in want
+
+
 def cmd_pids(a):
-    want, me, found = a.path, os.getpid(), []
+    want, me, found = set(a.paths), os.getpid(), []
     if os.path.isdir("/proc/self"):
         for d in os.listdir("/proc"):
             if d.isdigit() and int(d) != me:
                 try:
-                    argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
+                    argv = open(f"/proc/{d}/cmdline", "rb").read().decode("utf-8", "replace").split("\0")
                 except OSError:
                     continue
-                if want.encode() in argv:
+                if server_argv(argv, want):
                     found.append(d)
     else:
         try:
             r = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, timeout=10)
             for l in r.stdout.splitlines():
                 bits = l.split()
-                if len(bits) > 1 and bits[0].isdigit() and int(bits[0]) != me and want in bits[1:]:
+                if len(bits) > 1 and bits[0].isdigit() and int(bits[0]) != me and server_argv(bits[1:], want):
                     found.append(bits[0])
         except (OSError, subprocess.SubprocessError):
             pass
@@ -428,6 +525,11 @@ def cmd_record(a):
             inst = os.path.join(a.target, sub, f)
             if f.endswith(".md") and same(inst, os.path.join(d, f)):
                 have[f"{sub}/{f}"] = sha(inst)
+    # the hook files we ship: a later version that drops one still knows its settings.json entry was ours
+    hd = os.path.join(a.repo, "hooks")
+    for f in sorted(os.listdir(hd)) if os.path.isdir(hd) else []:
+        if os.path.isfile(os.path.join(hd, f)):
+            have.setdefault(f"hooks/{f}", sha(os.path.join(hd, f)))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as fh:
         fh.writelines(f"{v}\t{k}\n" for k, v in sorted(have.items()))
@@ -447,7 +549,7 @@ def main():
     m.add_argument("--home", required=True); m.add_argument("--trash", required=True)
     m.add_argument("--dry-run", action="store_true"); m.add_argument("paths", nargs="+")
     c = sp.add_parser("cron-strip"); c.add_argument("target")
-    p = sp.add_parser("pids"); p.add_argument("path")
+    p = sp.add_parser("pids"); p.add_argument("paths", nargs="+")
     r = sp.add_parser("record"); r.add_argument("--repo", required=True); r.add_argument("--target", required=True)
     a = ap.parse_args()
     return {"files": cmd_files, "move": cmd_move, "cron-strip": cmd_cron_strip, "pids": cmd_pids,

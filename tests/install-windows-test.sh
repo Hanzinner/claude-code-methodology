@@ -73,6 +73,8 @@ H="$T/h1"; mkdir -p "$H"; out=$(VERIFY=1 inst "$WINPATH" "$H"); rc=$?
 S="$H/.claude/settings.json"
 ok "1 the install with its check goes on with the stub as python3, exit 0, check and supervisor green (rc=$rc)" \
    '[ $rc = 0 ] && [ -f "$S" ] && [ -f "$H/.claude/methodology.conf" ] && grep -q "0 missing or broken" <<<"$out" && grep -q "supervisor: 0 problems, 0 broken" <<<"$out"'
+ok "1b the phone bot cannot run on Windows: none of its supervisor checks is registered (its gate check was red forever)" \
+   '[ -f "$H/.claude/mobile-bot/bot.py" ] && [ -f "$H/.claude/supervisor/checks.json" ] && ! grep -q "Mobile bot" "$H/.claude/supervisor/checks.json"'
 ok "2 it says which Python it took: python" 'grep -q "Python: python (" <<<"$out"'
 cmds=$(hook_cmds "$S")
 ok "3 every hook command that runs a .py names python before it; none says python3" \

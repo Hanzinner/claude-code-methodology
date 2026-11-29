@@ -78,7 +78,7 @@ ok "1 default install, no stdin/sudo: exit 0 with the quick check green (rc=$rc)
 ok "2 every add-on is in place" \
    '[ -f "$C/mobile-bot/bot.py" ] && [ -f "$C/addons/offsite-backup/setup-offsite-backup.sh" ] && [ -f "$C/scripts/backup/backup-restic.sh" ] && [ -f "$C/addons/agent-browser/br" ] && [ -f "$C/addons/net-change/net-change" ] && [ -f "$C/addons/dashboard/dashboard.py" ] && [ -f "$C/addons/reader/reader-server.py" ] && [ -f "$C/addons/session-hygiene/session-hygiene.py" ]'
 ok "3 the git guard: ~/.local/bin/git is the wrapper and ~/.bashrc puts it first in PATH" \
-   '[ "$(readlink "$H1/.local/bin/git")" = "$C/bin/git-guard" ] && grep -q "^# >>> ccm git-guard >>>" "$H1/.bashrc"'
+   '[ "$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$H1/.local/bin/git")" = "$(python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$C/bin/git-guard")" ] && grep -q "^# >>> ccm git-guard >>>" "$H1/.bashrc"'
 ok "4 the phone bot is asleep: mobile-bot.env from the template (mode 600), no token" \
    '[ -f "$H1/.config/claude-secrets/mobile-bot.env" ] && cmp -s "$H1/.config/claude-secrets/mobile-bot.env" "$REPO/addons/mobile-bot/.env.template" && [ "$(stat -c %a "$H1/.config/claude-secrets/mobile-bot.env" 2>/dev/null || stat -f %Lp "$H1/.config/claude-secrets/mobile-bot.env")" = 600 ]'
 need=$(sed -n '/Still needed from you/,/^$/p' <<<"$out")
@@ -104,21 +104,22 @@ ok "12 a token put in later: check-install shows mobile-bot ok without \"waiting
 
 # ---- 2. the answers piped in: name, workspace, time zone, two search keys, cleanup, consolidation, bot token, id ----
 H2="$T/h2"; mkdir -p "$H2"
-out=$(printf '%s\n' "Pat" "$H2/work" "UTC" "tv-key" "" "n" "y" "123456:tok" "777" | HOME="$H2" PATH="$T/bin" CCM_CRONTAB="$T/bin/crontab-standin" \
+TVK="tvly-test$(printf %s 0123456789)"   # a stand-in key of the real shape, built at run time
+out=$(printf '%s\n' "Pat" "$H2/work" "UTC" "$TVK" "" "n" "y" "123456:tok" "777" | HOME="$H2" PATH="$T/bin" CCM_CRONTAB="$T/bin/crontab-standin" \
       "$BASH" "$INSTALL" --user --no-verify 2>&1); rc=$?
 E="$H2/.config/claude-secrets"
 ok "13 piped answers in the documented order: exit 0, name/workspace taken (rc=$rc)" \
    '[ $rc = 0 ] && grep -q "^CCM_HUMAN_NAME=Pat" "$H2/.claude/methodology.conf" && grep -q "^CCM_WORKSPACE=.*$H2/work" "$H2/.claude/methodology.conf"'
 ok "14 ... the search key, the consolidation \"y\" and the bot token + id landed, none of them printed" \
-   'grep -qx "TAVILY_API_KEY=tv-key" "$E/search.env" && grep -q "memory_consolidation.sh" "$T/crontab.txt" && grep -qx "TELEGRAM_BOT_TOKEN=123456:tok" "$E/mobile-bot.env" && grep -qx "ALLOWED_TG_USERS=777" "$E/mobile-bot.env" && ! grep -q "tv-key\|123456:tok" <<<"$out"'
+   'grep -qx "TAVILY_API_KEY=$TVK" "$E/search.env" && grep -q "memory_consolidation.sh" "$T/crontab.txt" && grep -qx "TELEGRAM_BOT_TOKEN=123456:tok" "$E/mobile-bot.env" && grep -qx "ALLOWED_TG_USERS=777" "$E/mobile-bot.env" && ! grep -q "$TVK\|123456:tok" <<<"$out"'
 ok "15 ... so the bot no longer waits for its token" '! grep -q "a Telegram bot token .*→" <<<"$out"'
 
 # an answer list made for an older order of questions: its "n" lands on the bot token - it is not saved as one
 H5="$T/h5"; mkdir -p "$H5"
-out=$(printf '%s\n' "Pat" "$H5/work" "UTC" "" "" "n" "n" "n" | HOME="$H5" PATH="$T/bin" CCM_CRONTAB="$T/bin/crontab-standin" \
+out=$(printf '%s\n' "Pat" "$H5/work" "UTC" "Pat Smith" "$H5/work" "n" "n" "n" | HOME="$H5" PATH="$T/bin" CCM_CRONTAB="$T/bin/crontab-standin" \
       "$BASH" "$INSTALL" --user --no-verify 2>&1); rc=$?
 ok "15b a stray \"n\" on the token prompt: exit 0, not saved (the file is still the template), said so, no id asked (rc=$rc)" \
-   '[ $rc = 0 ] && cmp -s "$H5/.config/claude-secrets/mobile-bot.env" "$REPO/addons/mobile-bot/.env.template" && grep -q "not a bot token" <<<"$out" && ! grep -q "Your Telegram user id" <<<"$out" && grep -q "a Telegram bot token .*→" <<<"$out"'
+   '[ $rc = 0 ] && cmp -s "$H5/.config/claude-secrets/mobile-bot.env" "$REPO/addons/mobile-bot/.env.template" && grep -q "not a bot token" <<<"$out" && ! grep -q "Your Telegram user id" <<<"$out" && grep -q "a Telegram bot token .*→" <<<"$out" && [ ! -e "$H5/.config/claude-secrets/search.env" ] && grep -q "not a Tavily key" <<<"$out" && grep -q "not an Exa key" <<<"$out"'
 
 # ---- 3. --minimal = the core only, what a plain install did before -----------------------------------------------
 : > "$T/crontab.txt"
@@ -155,5 +156,27 @@ before=$(snap "$H1"); cron_before=$(cat "$T/crontab.txt")
 out=$(inst "$H1" --dry-run); rc=$?
 ok "25 --dry-run over an installed HOME: exit 0, every file byte for byte the same, crontab too (rc=$rc)" \
    '[ $rc = 0 ] && [ "$(snap "$H1")" = "$before" ] && [ "$(cat "$T/crontab.txt")" = "$cron_before" ]'
+
+
+# ---- 5. asleep is quiet, and a re-run keeps the parts the person chose ----------------------------------------------
+# the bot's service check counts only once the unit is enabled (a token is there): a unit installed asleep is no alarm
+R="$H1/.claude/supervisor/checks.json"
+ok "26 the bot's service check waits for the enabled unit (multi-user.target.wants), not for the unit file" \
+   '[ $LINUX = 0 ] || { grep -q "multi-user.target.wants/ccm-mobile-bot.service" "$R" && ! grep -q "\"/etc/systemd/system/ccm-mobile-bot.service\"" "$R"; }'
+H6="$T/h6"; mkdir -p "$H6"; : > "$T/crontab.txt"
+out=$(inst "$H6" --yes --no-verify --without-reader --without-git-guard); rc=$?
+out=$(inst "$H6" --yes --no-verify); rc=$?
+ok "27 a re-run with no flags (what /update runs) keeps --without-reader --without-git-guard out (rc=$rc)" \
+   '[ $rc = 0 ] && [ ! -e "$H6/.claude/addons/reader" ] && [ ! -e "$H6/.local/bin/git" ] && ! grep -q reader-server "$T/crontab.txt" && [ -d "$H6/.claude/addons/dashboard" ] && grep -q "^reader	off" "$H6/.claude/.methodology-installed/parts" && grep -q "Parts as on the last install" <<<"$out"'
+out=$(inst "$H6" --yes --no-verify --with-reader); rc=$?
+ok "28 ... --with-reader on a later run puts the reader in, the git guard stays out (rc=$rc)" \
+   '[ $rc = 0 ] && [ -d "$H6/.claude/addons/reader" ] && [ ! -e "$H6/.local/bin/git" ] && grep -q "^reader	on\|^reader	skipped" "$H6/.claude/.methodology-installed/parts"'
+mkdir -p "$T/old"; mv "$H6/.claude/.methodology-installed/parts" "$T/old/parts"   # an install from before parts were recorded
+out=$(inst "$H6" --yes --no-verify); rc=$?; added=$(sed -n '/Not added/,/^$/p' <<<"$out")
+ok "29 an older install (a source stamp, no parts file): the parts already there stay, the others are named, not added (rc=$rc)" \
+   '[ $rc = 0 ] && [ -d "$H6/.claude/addons/reader" ] && [ -d "$H6/.claude/addons/dashboard" ] && [ ! -e "$H6/.local/bin/git" ] && grep -q "  - git-guard" <<<"$added" && grep -q "^git-guard	off" "$H6/.claude/.methodology-installed/parts"'
+H7="$T/h7"; mkdir -p "$H7"
+out=$(inst "$H7" --yes --no-verify --minimal); out=$(inst "$H7" --yes --no-verify); rc=$?
+ok "30 --minimal, then a plain re-run: still the core only (rc=$rc)" '[ $rc = 0 ] && [ ! -e "$H7/.claude/addons" ] && [ ! -e "$H7/.claude/mobile-bot" ] && [ ! -e "$H7/.local/bin/git" ]'
 
 echo "install-defaults-test: $pass pass, $fail fail"; [ $fail = 0 ]

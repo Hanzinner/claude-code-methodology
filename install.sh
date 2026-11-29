@@ -22,7 +22,8 @@
 #   --enable-cleanup             # also delete trash items older than CCM_TRASH_DAYS and chat-backup copies older than 365 days (off by default; asked)
 #   --with-consolidation         # daily memory consolidation + correction stats: each runs a model (your quota) (off by default; asked)
 #
-# Parts installed by default; each one off with --without-<part> (--with-<part> is still accepted and changes nothing):
+# Parts installed by default; each one off with --without-<part>. A re-run keeps the parts of the last install (one left
+# out stays out, one new in this version is named, not added); --with-<part> adds one:
 #   mobile-bot                   # Telegram bridge to Claude Code, in <dir>/mobile-bot/; token asked (Enter = later); the service (systemd, root) by setup-mobile-bot.sh
 #   offsite-backup               # restic backup of your files to S3-compatible storage; scheduled (own crontab block, no root) once restic.env has your keys
 #   agent-browser                # a headless browser the agents drive; fetches its engine with npm (no root); service/links = setup-agent-browser.sh (root, optional)
@@ -89,7 +90,8 @@ while [[ $# -gt 0 ]]; do
                    case "$1" in --without-*) p=${1#--without-} ;; *) p=${1#--with-} ;; esac; case " $PARTS " in *" $p "*) ;; *) echo "unknown flag: $1" >&2; exit 2 ;; esac
                    v=$(part_var "$p")
                    # --without wins over --with whatever the order; --with is the old opt-in, now the default
-                   if [[ "$1" == --without-* ]]; then eval "$v=0; LOCK_$v=1"; else eval "[[ \${LOCK_$v:-0} == 1 ]] || $v=1"; fi ;;
+                   if [[ "$1" == --without-* ]]; then eval "$v=0; LOCK_$v=1"; else eval "[[ \${LOCK_$v:-0} == 1 ]] || $v=1"; fi
+                   eval "SET_$v=1" ;;   # said on this run: wins over what the last install recorded
     --no-cron)     NO_CRON=1 ;;
     --prune-cron)  PRUNE_CRON=1 ;;
     --schedule-windows) SCHEDULE_WIN=1 ;;
@@ -103,6 +105,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+# a fresh install: every part (none with --minimal); a re-run changes these below, once the install dir is known
 for p in $PARTS; do v=$(part_var "$p"); eval "[[ -n \"\${$v:-}\" ]] || $v=$(( MINIMAL ? 0 : 1 ))"; done
 part_on() { local v; v=$(part_var "$1"); eval "[[ \"\${$v}\" == 1 ]]"; }
 
@@ -151,10 +154,14 @@ can_root() {
   if sudo -n true >/dev/null 2>&1; then ROOT_OK=1; return 0; fi
   if [[ $YES -eq 0 && -t 0 && -t 2 ]]; then
     say "Some parts need root ($1 first); sudo asks for your password once (Ctrl-C or a wrong password = they are skipped):"
-    if sudo -v; then ROOT_OK=1; return 0; fi
+    # lib/ccm_sudo_once.sh: Ctrl-C at the prompt = no root, and the install goes on (without its INT trap it would stop half-way)
+    if ccm_sudo_once; then ROOT_OK=1; return 0; fi
+    warn "no root: the parts that need it are listed at the end under \"Still needed from you\""
   fi
   return 1
 }
+# shellcheck source=lib/ccm_sudo_once.sh
+. "$REPO_DIR/lib/ccm_sudo_once.sh"
 as_root() { if [[ $(id -u) -eq 0 ]]; then "$@"; else sudo -n "$@"; fi; }
 sudo_line() { if [[ $(id -u) -eq 0 ]]; then qcmd "$@"; else printf 'sudo %s' "$(qcmd "$@")"; fi; }
 
@@ -244,14 +251,6 @@ fi
 # flock, timeout, setsid, crontab are not on a stock macOS; Git Bash on Windows lacks flock, setsid and crontab. Without
 # them nothing fails loudly (hooks under hook-safe.sh fail open, jobs are not scheduled), so name each one and what it
 # stops, then go on (warn, not die).
-# an add-on's own needs only when it is installed (agent-browser: node, npm, a Chrome/Chromium)
-DEPS_ARGS=(); part_on agent-browser && DEPS_ARGS+=(--addon agent-browser)
-DEPS_MISSING=""
-[[ $UNINSTALL -eq 1 ]] || { DEPS_MISSING=$(py3 "$REPO_DIR/lib/deps_check.py" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"} 2>&1) || DEPS_MISSING="deps_check.py failed: $DEPS_MISSING"; }
-if [[ -n "$DEPS_MISSING" ]]; then
-  warn "Some system commands are missing — the install goes on, but these parts will not work until you install them:"
-  printf '%s\n' "$DEPS_MISSING" | sed 's/^/  /' >&2
-fi
 # /bin/bash older than 4 (a stock macOS: 3.2) and a newer bash on this machine (Homebrew): the hook commands and the cron
 # lines of .sh scripts start THAT bash by its full path - a hook started as "/usr/bin/env bash" gets whatever bash comes
 # first in Claude Code's PATH. Empty where /bin/bash and the bash in PATH are 4+ (Linux, Git Bash): nothing changes.
@@ -310,11 +309,68 @@ ON_LINUX=0; [[ "$(uname -s 2>/dev/null)" == Linux && $ON_WINDOWS -eq 0 ]] && ON_
 SYSTEMCTL=${CCM_SYSTEMCTL:-systemctl}
 has_systemd() { command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; }   # systemd is PID 1 here
 
+
+# ---- which parts: a fresh install takes all of them; a re-run keeps what the person had ------------------------------
+# .methodology-installed/parts (written at the end of every install) says per part on / waiting / skipped / off. On a
+# re-run a part recorded off stays off, a part this version adds is not put in by itself (named at the end), and only
+# --with-<part> / --without-<part> on this run changes that. An install from before the parts were recorded (a source
+# stamp, no parts file): the parts whose files are already there, nothing else.
+PARTS_FILE="$TARGET/.methodology-installed/parts"; PARTS_FROM=""; NEW_PARTS=""
+part_present() {   # part_present <part>: its footprint from an install that did not record its parts
+  case $1 in
+    mobile-bot) [[ -f "$TARGET/mobile-bot/bot.py" ]] ;;
+    offsite-backup) [[ -d "$TARGET/addons/offsite-backup" || -f "$TARGET/scripts/backup/backup-restic.sh" ]] ;;
+    agent-browser|net-change|dashboard|reader|session-hygiene) [[ -d "$TARGET/addons/$1" ]] ;;
+    git-guard) [[ -L "$HOME/.local/bin/git" ]] && grep -qF "# >>> ccm git-guard >>>" "$HOME/.bashrc" 2>/dev/null ;;
+    git-snapshot) have_crontab && crontab_ -l 2>/dev/null | grep -qF "$TARGET/scripts/daily-git-snapshot.sh" ;;
+    releaser) [[ -f /etc/cron.d/ccm-releaser ]] && grep -qF "$TARGET/scripts/releaser.py" /etc/cron.d/ccm-releaser ;;
+    *) return 1 ;;
+  esac
+}
+if [[ $UNINSTALL -eq 0 && $MINIMAL -eq 0 ]]; then
+  if [[ -f "$PARTS_FILE" ]]; then PARTS_FROM="the last install"
+  elif [[ -f "$TARGET/.methodology-installed/source" ]]; then PARTS_FROM="an install from before the parts were recorded"; fi
+  if [[ -n "$PARTS_FROM" ]]; then
+    for p in $PARTS; do
+      v=$(part_var "$p"); eval "said=\${SET_$v:-0}"; [[ $said == 1 ]] && continue
+      if [[ -f "$PARTS_FILE" ]]; then st=$(awk -F'\t' -v p="$p" '$1 == p { print $2; exit }' "$PARTS_FILE")
+      elif part_present "$p"; then st=on; else st=""; fi
+      case "$st" in
+        on|waiting|skipped) eval "$v=1" ;;
+        off) eval "$v=0" ;;
+        *) eval "$v=0"; NEW_PARTS="$NEW_PARTS $p" ;;   # new in this version, or never had: not added without a word
+      esac
+    done
+    say "Parts as on $PARTS_FROM (--with-<part> adds one, --without-<part> leaves one out)"
+  fi
+fi
+
+# ---- system commands the mechanisms call (for the parts this run installs) ----
+# an add-on's own needs only when it is installed (agent-browser: node, npm, a Chrome/Chromium)
+DEPS_ARGS=(); part_on agent-browser && DEPS_ARGS+=(--addon agent-browser)
+DEPS_MISSING=""
+[[ $UNINSTALL -eq 1 ]] || { DEPS_MISSING=$(py3 "$REPO_DIR/lib/deps_check.py" ${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"} 2>&1) || DEPS_MISSING="deps_check.py failed: $DEPS_MISSING"; }
+if [[ -n "$DEPS_MISSING" ]]; then
+  warn "Some system commands are missing — the install goes on, but these parts will not work until you install them:"
+  printf '%s\n' "$DEPS_MISSING" | sed 's/^/  /' >&2
+fi
+
 # ---- --uninstall: take our parts back out; the person's things stay; everything removed goes to the trash ----------
 if [[ $UNINSTALL -eq 1 ]]; then
   DRYNOTE=""; [[ $DRY_RUN -eq 1 ]] && DRYNOTE=" (dry run: nothing is changed)"
   say "Uninstalling from: $TARGET$DRYNOTE"
   [[ -d "$TARGET" ]] || { ok "nothing to remove: $TARGET does not exist"; exit 0; }
+  # the install dir resolved: ~/.claude may be a symlink (macOS: /var is /private/var), and a setup script that wrote
+  # readlink -f into a link or a unit names that path; ours = either spelling
+  TARGET_P=$(cd "$TARGET" 2>/dev/null && pwd -P) || TARGET_P=$TARGET
+  ours_in() { grep -qF "$TARGET/$1" "$2" 2>/dev/null || grep -qF "$TARGET_P/$1" "$2" 2>/dev/null; }   # ours_in <rel path> <file>
+  link_to() {   # link_to <link> <rel path>: the link points at our copy (by either spelling, or resolved)
+    [[ -L "$1" ]] || return 1
+    local to; to=$(readlink "$1")
+    [[ "$to" == "$TARGET/$2" || "$to" == "$TARGET_P/$2" ]] && return 0
+    to=$(cd "$(dirname "$1")" 2>/dev/null && cd "$(dirname "$to")" 2>/dev/null && pwd -P)/$(basename "$to")
+    [[ "$to" == "$TARGET_P/$2" ]]
+  }
   # the trash: CCM_TRASH_DIR from the environment or methodology.conf, else ~/.claude-trash; one folder for this run
   TRASH=$(CLAUDE_METHODOLOGY_CONF="$TARGET/methodology.conf" py3 "$REPO_DIR/lib/ccm_conf.py" CCM_TRASH_DIR 2>/dev/null | tr -d '\r') || TRASH=""
   [[ -n "$TRASH" ]] || TRASH="$HOME/.claude-trash"
@@ -325,7 +381,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   LIVE=1; [[ $DRY_RUN -eq 1 || $TEST_INSTALL -eq 1 ]] && LIVE=0   # 0: nothing outside the files is stopped or run
   # 1. the reader started by install.sh (no pid file: the processes whose argv names our reader-server.py)
   if [[ -f "$TARGET/addons/reader/reader-server.py" ]]; then
-    pids=$("${UNPY[@]}" pids "$TARGET/addons/reader/reader-server.py" 2>/dev/null) || pids=""
+    pids=$("${UNPY[@]}" pids "$TARGET/addons/reader/reader-server.py" "$TARGET_P/addons/reader/reader-server.py" 2>/dev/null) || pids=""
     if [[ -n "$pids" && $LIVE -eq 1 ]]; then kill $pids 2>/dev/null && echo "  stopped the reader (pid $pids)"
     elif [[ -n "$pids" ]]; then echo "  would stop the reader (pid $pids)"; fi
   fi
@@ -333,24 +389,24 @@ if [[ $UNINSTALL -eq 1 ]]; then
   ROOT_CMDS=()
   rc_add() { ROOT_CMDS+=("$(qcmd "$@")"); }
   SYSD=/etc/systemd/system
-  if [[ -f $SYSD/ccm-mobile-bot.service ]] && grep -qF "$TARGET/mobile-bot" $SYSD/ccm-mobile-bot.service; then
+  if [[ -f $SYSD/ccm-mobile-bot.service ]] && ours_in mobile-bot $SYSD/ccm-mobile-bot.service; then
     rc_add systemctl disable --now ccm-mobile-bot.service
     for f in $SYSD/ccm-mobile-bot.service /usr/local/sbin/ccm-bot-inbox /usr/local/sbin/ccm-bot-blocker /etc/sudoers.d/ccm-mobile-bot; do
       [[ -e "$f" ]] && rc_add mv "$f" "$UNTRASH/_system/"
     done
     rc_add systemctl daemon-reload
   fi
-  if [[ -L /usr/local/bin/net-change && "$(readlink /usr/local/bin/net-change)" == "$TARGET/addons/net-change/net-change" ]]; then
+  if link_to /usr/local/bin/net-change addons/net-change/net-change; then
     rc_add mv /usr/local/bin/net-change "$UNTRASH/_system/"
   fi
   ab=0
   for n in br br-ask; do
-    if [[ -L /usr/local/bin/$n && "$(readlink /usr/local/bin/$n)" == "$TARGET/addons/agent-browser/$n" ]]; then rc_add mv /usr/local/bin/$n "$UNTRASH/_system/"; ab=1; fi
+    if link_to /usr/local/bin/$n addons/agent-browser/$n; then rc_add mv /usr/local/bin/$n "$UNTRASH/_system/"; ab=1; fi
   done
   if [[ $ab -eq 1 && -f $SYSD/agent-browser.service ]] && grep -q '^Description=Headless Chrome for agents' $SYSD/agent-browser.service; then
     rc_add systemctl disable --now agent-browser.service; rc_add mv $SYSD/agent-browser.service "$UNTRASH/_system/"; rc_add systemctl daemon-reload
   fi
-  if [[ -f /etc/cron.d/ccm-releaser ]] && grep -qF "$TARGET/scripts/releaser.py" /etc/cron.d/ccm-releaser; then
+  if [[ -f /etc/cron.d/ccm-releaser ]] && ours_in scripts/releaser.py /etc/cron.d/ccm-releaser; then
     rc_add mv /etc/cron.d/ccm-releaser "$UNTRASH/_system/"
     [[ -d /var/lib/ccm-release ]] && rc_add mv /var/lib/ccm-release "$UNTRASH/_system/"
     id releaser >/dev/null 2>&1 && rc_add userdel releaser
@@ -366,7 +422,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   fi
   # 3. the dashboard's systemd --user unit (its own --uninstall stops it; the unit file goes to this run's trash)
   DUNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ccm-dashboard.service"
-  if [[ -f "$DUNIT" ]] && grep -qF "$TARGET/addons/dashboard/dashboard.py" "$DUNIT"; then
+  if [[ -f "$DUNIT" ]] && ours_in addons/dashboard/dashboard.py "$DUNIT"; then
     if [[ $LIVE -eq 1 || ( "${CCM_TEST:-}" == 1 && -n "${CCM_SYSTEMCTL:-}" && $DRY_RUN -eq 0 ) ]] && [[ -f "$TARGET/addons/dashboard/setup-dashboard.sh" ]]; then
       CCM_TRASH_DIR="$UNTRASH/.config/systemd/user" bash "$TARGET/addons/dashboard/setup-dashboard.sh" --uninstall | grep -v 'Linger is left' || true
     else
@@ -386,6 +442,17 @@ if [[ $UNINSTALL -eq 1 ]]; then
       fi
     fi
   fi
+  # 4b. the search server we registered in Claude Code (~/.claude.json): its script goes to the trash below, so a server
+  # left registered would show as failed in every session. Only when it runs our copy; a test install with a real HOME
+  # leaves ~/.claude.json alone.
+  if command -v claude >/dev/null 2>&1 && ! { [[ $TEST_INSTALL -eq 1 ]] && ! is_temp "$HOME"; }; then
+    mget=$(claude mcp get search 2>/dev/null) || mget=""
+    if [[ -n "$mget" ]] && { grep -qF "$TARGET/mcp/search_mcp.py" <<<"$mget" || grep -qF "$TARGET_P/mcp/search_mcp.py" <<<"$mget"; }; then
+      if [[ $DRY_RUN -eq 1 ]]; then echo "  would run: claude mcp remove --scope user search (the web-search server of this install)"
+      elif claude mcp remove --scope user search >/dev/null 2>&1; then echo "  removed the web-search server from Claude Code (claude mcp remove --scope user search)"
+      else warn "could not remove the search server: claude mcp remove --scope user search"; fi
+    fi
+  fi
   # 5. Windows: the ccm-* Task Scheduler tasks
   if [[ $ON_WINDOWS -eq 1 ]] && { [[ "${CCM_TEST:-}" != 1 ]] || [[ -n "${CCM_SCHTASKS:-}" ]]; }; then
     py3 "$REPO_DIR/lib/win_schedule.py" uninstall ${UNDRY[@]+"${UNDRY[@]}"} || warn "Task Scheduler: some ccm-* tasks were not removed (above)"
@@ -400,7 +467,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if [[ "${moved:-0}" == 0 && "${edited:-0}" == 0 ]]; then ok "nothing of ours left in $TARGET"
   elif [[ $DRY_RUN -eq 1 ]]; then ok "dry run: $moved item(s) would go to $UNTRASH"
   else ok "uninstalled: $moved item(s) moved to $UNTRASH (take any of them back from there)"; fi
-  echo "  Kept: your memory, methodology.conf, your own CLAUDE.md, skills, agents and lessons, your secrets, backups, the workspace, the trash, your chats."
+  echo "  Kept: your memory, methodology.conf, your own CLAUDE.md, skills, agents, hooks and lessons, your reminders and own supervisor checks, your secrets, backups, the workspace, the trash, your chats."
   [[ $rc -eq 0 ]] || die "some files could not be moved (above)"
   exit 0
 fi
@@ -636,6 +703,11 @@ if [[ -f "$REPO_DIR/mcp/search_mcp.py" && $DRY_RUN -eq 0 ]]; then
     read -r -s -p "  Tavily API key: " t_key || t_key=""; echo   # no stdin (an agent runs this) = skip, not abort under set -e
     read -r -s -p "  Exa API key: " e_key || e_key=""; echo
   fi
+  # a key is one word of letters, digits, - and _, 16 or more long; a name, a path or a "y" (a script answering another
+  # list of questions) is not saved as a key and does not register the server
+  key_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]{16,}$ ]]; }
+  if [[ -n "$t_key" ]] && ! key_ok "$t_key"; then warn "that is not a Tavily key - not saved"; t_key=""; fi
+  if [[ -n "$e_key" ]] && ! key_ok "$e_key"; then warn "that is not an Exa key - not saved"; e_key=""; fi
   if [[ -n "$t_key$e_key" ]]; then
     mkdir -p "$SECRETS" && chmod 700 "$SECRETS"
     ( umask 077; : > "$SENV"   # if-blocks, not `[[ ]] && echo`: an empty last key made the subshell fail under set -e
@@ -825,10 +897,22 @@ if extra_dir:        # added once; the person's own entries stay
     if extra_dir not in dirs:
         dirs = dirs + [extra_dir]
     merged["permissions"] = {**perms, "additionalDirectories": dirs}
+# an entry of ours = every <dir>/hooks/<file> its command names is a hook this repo ships (or an earlier install gave:
+# given.sha256); a hook of the person's own in <dir>/hooks/ stays registered, also when wrapped in our hook-safe.sh
+import os
+names = set(os.listdir(os.path.join(os.path.dirname(os.path.abspath(src)), "hooks")))
+try:
+    names |= {l.split("\t", 1)[1].strip()[len("hooks/"):] for l in open(os.path.join(target, ".methodology-installed", "given.sha256"), encoding="utf-8")
+              if "\thooks/" in l}
+except OSError:
+    pass
+def ours_cmd(cmd):
+    found = [f for m in mine for f in re.findall(re.escape(m) + r'([^"\'\s/]+)', cmd)]
+    return bool(found) and all(f in names for f in found)
 hooks = {}
 for event, groups in (have.get("hooks") or {}).items():
     for g in groups:
-        keep = [h for h in g.get("hooks", []) if not any(m in h.get("command", "") for m in mine)]
+        keep = [h for h in g.get("hooks", []) if not ours_cmd(h.get("command", ""))]
         if keep:
             hooks.setdefault(event, []).append({**g, "hooks": keep})
 for event, groups in ours["hooks"].items():
@@ -1072,7 +1156,8 @@ PYHAS
 if part_on mobile-bot; then
   echo; say "mobile-bot (Telegram bridge to Claude Code)…"
   copy_addon mobile-bot "$TARGET/mobile-bot"
-  merge_checks mobile-bot
+  # its supervisor checks only where the bot can run (Linux: runuser, systemd); elsewhere the gate check is red forever
+  [[ $ON_LINUX -eq 1 ]] && merge_checks mobile-bot
   MENV="$SEC/mobile-bot.env"
   # the secrets file: from the template, mode 600, only when it is not there (never overwritten, a value never printed)
   if [[ ! -f "$MENV" ]]; then
@@ -1372,8 +1457,12 @@ if [[ ${#SKIPPED[@]} -gt 0 ]]; then
   echo; say "Skipped on this machine:"
   for l in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "  - $l"; done
 fi
-off=""; for p in $PARTS; do part_on "$p" || off="$off $p"; done
+off=""; for p in $PARTS; do part_on "$p" || case " $NEW_PARTS " in *" $p "*) ;; *) off="$off $p" ;; esac; done
 [[ -z "$off" ]] || echo "  (left out on request:$off)"
+if [[ -n "$NEW_PARTS" ]]; then
+  echo; say "Not added (new in this version, or not on your last install); each one only if you want it: ./install.sh --with-<part>"
+  for p in $NEW_PARTS; do echo "  - $p"; done
+fi
 echo
 echo "Next steps:"
 echo "  1) Start a new Claude Code session (existing sessions won't pick up the new config)"

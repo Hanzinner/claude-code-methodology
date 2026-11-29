@@ -29,7 +29,14 @@ for d in "${dirs[@]}"; do   # every command on PATH except these (first one wins
   for f in "$d"/*; do n=${f##*/}; case " claude sudo systemctl loginctl crontab npm " in *" $n "*) continue ;; esac
     [[ -f "$f" && -x "$f" && ! -e "$B/$n" ]] && ln -s "$f" "$B/$n"; done
 done
-printf '#!/bin/sh\n[ "$1" = --version ] && echo "9.9.9 (Claude Code)"\nexit 0\n' > "$B/claude"
+# claude: answers --version; `mcp get search` names this HOME's search_mcp.py while it is there; every call is logged
+{ echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
+echo "$*" >> "$T_DIR/claude.log"
+[ "$1" = --version ] && echo "9.9.9 (Claude Code)"
+if [ "$1 $2 $3" = "mcp get search" ]; then [ -f "$HOME/.claude/mcp/search_mcp.py" ] || exit 1; echo "    Args: $HOME/.claude/mcp/search_mcp.py"; fi
+exit 0
+EOF
+} > "$B/claude"
 { echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
 f="$T_DIR/crontab.txt"
 # written whole after stdin ends, as the real one does: a pipeline from crontab -l back into crontab - must not read a truncated file
@@ -73,19 +80,32 @@ mkdir -p "$C/skills/mine"; printf -- '---\nname: mine\ndescription: my skill\n--
 printf '#!/bin/sh\nexit 0\n' > "$C/hooks/mine.sh"
 echo "- a memory of mine" >> "$C/memory/MEMORY.md"
 echo "TAVILY_API_KEY=k" > "$H/.config/claude-secrets/search.env"; echo "RESTIC_REPOSITORY=s3:x" > "$H/.config/claude-secrets/restic.env"
-MINE="CLAUDE.md settings.json projects/p/s.jsonl history.jsonl code-pitfalls/shell.md agents/mine.md skills/mine/SKILL.md hooks/mine.sh memory/MEMORY.md methodology.conf"
+# their own hook registered in settings.json, a reminder they set, a supervisor check of their own
+python3 - "$C/settings.json" "$C/hooks/mine.sh" "$C/supervisor/checks.json" <<'PY'
+import json, sys
+p, h, r = sys.argv[1:]
+s = json.load(open(p)); s.setdefault("hooks", {}).setdefault("Stop", []).append({"hooks": [{"type": "command", "command": '"' + h + '"'}]})
+json.dump(s, open(p, "w"), indent=2)
+reg = json.load(open(r)); reg["checks"].append({"name": "my own check", "kind": "cmd", "cmd": "true"})
+json.dump(reg, open(r, "w"), indent=2)
+PY
+mkdir -p "$C/reminders"; echo '{"what": "call the dentist"}' > "$C/reminders/r1.json"
+out=$(run "$H" --user --yes --no-verify --name tester --workspace "$H/ws" --timezone UTC); rc=$?
+hk=$(python3 -c 'import json,sys; print(sum(h["command"] == chr(34) + sys.argv[2] + chr(34) for gs in json.load(open(sys.argv[1]))["hooks"].values() for g in gs for h in g["hooks"]))' "$C/settings.json" "$C/hooks/mine.sh")
+ok "2b a re-run of the installer keeps the person's own hook in <dir>/hooks/ registered, once (rc=$rc, entries=$hk)" '[ $rc = 0 ] && [ "$hk" = 1 ]'
+MINE="CLAUDE.md settings.json projects/p/s.jsonl history.jsonl code-pitfalls/shell.md agents/mine.md skills/mine/SKILL.md hooks/mine.sh memory/MEMORY.md methodology.conf reminders/r1.json"
 mkdir -p "$T/before"; for f in $MINE; do mkdir -p "$T/before/$(dirname "$f")"; cp -p "$C/$f" "$T/before/$f"; done
 cp -p "$H/.local/bin/mytool" "$T/before/mytool"
 
 s0=$(snap "$H"); c0=$(cat "$T/crontab.txt"); : > "$T/systemctl.log"
 out=$(run "$H" --uninstall --user --dry-run); rc=$?
-ok "3 --uninstall --dry-run: exit 0, lists what would move, changes nothing (files, crontab, no systemctl call) (rc=$rc)" \
-   '[ $rc = 0 ] && grep -q "would move: $C/hooks" <<<"$out" && [ "$(snap "$H")" = "$s0" ] && [ "$(cat "$T/crontab.txt")" = "$c0" ] && [ ! -s "$T/systemctl.log" ]'
+ok "3 --uninstall --dry-run: exit 0, lists what would move, changes nothing (files, crontab, no systemctl call, no mcp remove) (rc=$rc)" \
+   '[ $rc = 0 ] && grep -q "would move: $C/hooks" <<<"$out" && [ "$(snap "$H")" = "$s0" ] && [ "$(cat "$T/crontab.txt")" = "$c0" ] && [ ! -s "$T/systemctl.log" ] && ! grep -q "mcp remove" "$T/claude.log" && grep -q "would run: claude mcp remove --scope user search" <<<"$out"'
 
 out=$(run "$H" --uninstall --user); rc=$?
 TR=$(ls -d "$H"/.claude-trash/ccm-uninstall-* 2>/dev/null | head -1)
 ok "4 --uninstall: exit 0, one ccm-uninstall-<time> folder in the trash (rc=$rc)" '[ $rc = 0 ] && [ -n "$TR" ] && [ "$(ls -d "$H"/.claude-trash/ccm-uninstall-* | wc -l | tr -d " ")" = 1 ]'
-allowed='^\.claude/(CLAUDE\.md|settings\.json|settings\.json\.bak-[0-9-]+|methodology\.conf|history\.jsonl|projects/p/s\.jsonl|memory/.*|code-pitfalls/shell\.md|agents/mine\.md|skills/mine/SKILL\.md|hooks/mine\.sh|\.methodology-installed/backups/.*)$|^\.local/bin/mytool$|^\.config/claude-secrets/(search|restic)\.env$'
+allowed='^\.claude/(CLAUDE\.md|settings\.json|settings\.json\.bak-[0-9-]+|methodology\.conf|history\.jsonl|projects/p/s\.jsonl|memory/.*|code-pitfalls/shell\.md|agents/mine\.md|skills/mine/SKILL\.md|hooks/mine\.sh|\.methodology-installed/backups/.*|reminders/r1\.json|supervisor/checks\.json)$|^\.local/bin/mytool$|^\.config/claude-secrets/(search|restic)\.env$'
 extra=$(files "$H" | grep -Ev "$allowed")
 ok "5 only the person's files and backups are left in HOME (outside the trash and the workspace)" '[ -z "$extra" ]' || echo "$extra" | head -20 | sed 's/^/   left: /'
 same_mine=1; for f in $MINE; do [[ "$f" == settings.json ]] && continue; cmp -s "$T/before/$f" "$C/$f" || { same_mine=0; echo "   changed: $f"; }; done
@@ -93,12 +113,16 @@ ok "6 ... each of them byte for byte as it was: the added lesson, own agent, own
    '[ $same_mine = 1 ] && cmp -s "$T/before/mytool" "$H/.local/bin/mytool"'
 sj=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); c=[h["command"] for gs in s.get("hooks",{}).values() for g in gs for h in g["hooks"]]
 print(s.get("model"), s.get("env",{}).get("MY_VAR"), "CLAUDE_METHODOLOGY_DIR" in s.get("env",{}), c)' "$C/settings.json" 2>&1)
-ok "7 settings.json: our hooks and CLAUDE_METHODOLOGY_DIR gone; the person's model, env and own hook stay" "[ \"\$sj\" = \"mine 1 False ['echo mine']\" ]" || echo "   $sj"
+exp="mine 1 False ['echo mine', '\"$C/hooks/mine.sh\"']"
+ok "7 settings.json: our hooks and CLAUDE_METHODOLOGY_DIR gone; the person's model, env, own hook and own hook in <dir>/hooks/ stay" '[ "$sj" = "$exp" ]' || echo "   $sj"
 ok "8 crontab: our block gone, the person's line stays" '[ "$(cat "$T/crontab.txt")" = "0 1 * * * echo mine" ]' || sed 's/^/   crontab: /' "$T/crontab.txt" | head -5
 ok "9 the dashboard: stopped through systemctl --user, its unit moved into the trash" \
    'grep -qx -- "--user disable --now ccm-dashboard.service" "$T/systemctl.log" && [ ! -e "$H/.config/systemd/user/ccm-dashboard.service" ] && [ -n "$(find "$TR" -name "ccm-dashboard.service*" | head -1)" ]'
 ok "10 the removed things are in the trash: hooks, lib, add-ons, our CLAUDE.md.new, the git link, the old settings.json, our state" \
    '[ -f "$TR/.claude/hooks/hook-safe.sh" ] && [ -f "$TR/.claude/lib/ccm_conf.py" ] && [ -f "$TR/.claude/mobile-bot/bot.py" ] && [ -f "$TR/.claude/CLAUDE.md.new" ] && [ -L "$TR/.local/bin/git" ] && [ -f "$TR/.claude/settings.json.before-uninstall" ] && [ -d "$TR/.claude/supervisor" ] && [ -f "$TR/.config/claude-secrets/mobile-bot.env" ]'
+ok "9b the web-search server registered from this install is removed from Claude Code" 'grep -qx "mcp remove --scope user search" "$T/claude.log"'
+ck=$(python3 -c 'import json,sys; print([c["name"] for c in json.load(open(sys.argv[1]))["checks"]])' "$C/supervisor/checks.json" 2>&1)
+ok "9c the person's reminder and their own supervisor check stay; ours are gone from checks.json" "[ \"\$ck\" = \"['my own check']\" ] && [ -f \"\$C/reminders/r1.json\" ]" || echo "   $ck"
 ok "11 the output says what stayed and why" 'grep -q "left: $C/code-pitfalls/shell.md — you changed it" <<<"$out" && grep -q "left: $C/hooks/mine.sh — not from this repo" <<<"$out" && grep -q "left: $C/CLAUDE.md — your own" <<<"$out"'
 s1=$(snap "$H"); c1=$(cat "$T/crontab.txt")
 out=$(run "$H" --uninstall --user); rc=$?
@@ -117,5 +141,17 @@ ok "14 --uninstall --project: exit 0, the project's .claude keeps only settings,
    '[ $rc = 0 ] && [ -z "$left" ] && [ "$(snap "$H2/.claude")" = "$u0" ] && ! grep -q "claude-code-methodology ($P/.claude)" "$T/crontab.txt"' || echo "$left" | head | sed 's/^/   left: /'
 out=$(run "$H2" --uninstall --project "$P"); rc=$?
 ok "15 ... and a second one is a no-op (rc=$rc)" '[ $rc = 0 ] && grep -q "nothing of ours left" <<<"$out"'
+
+# ---- ~/.claude is a symlink (macOS: /var is /private/var): what a setup wrote by the resolved path is ours too ----
+H3="$T/home3"; mkdir -p "$H3" "$T/real3"; ln -s "$T/real3" "$H3/.claude"; : > "$T/crontab.txt"
+out=$(run "$H3" --user --yes --no-verify --name tester --workspace "$H3/ws" --timezone UTC); rc=$?
+out=$(run "$H3" --uninstall --user); rc2=$?
+ok "16 ~/.claude a symlink: install and uninstall exit 0; the git link, its .bashrc block, the dashboard unit are gone (rc=$rc/$rc2)" \
+   '[ $rc = 0 ] && [ $rc2 = 0 ] && [ ! -e "$H3/.local/bin/git" ] && ! grep -q "ccm git-guard" "$H3/.bashrc" 2>/dev/null && [ ! -e "$H3/.config/systemd/user/ccm-dashboard.service" ] && [ ! -e "$T/real3/hooks/hook-safe.sh" ]'
+# the reader is stopped by its own command line only: an editor or pager with reader-server.py open is left alone
+pv=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import ccm_uninstall as u; w = {"/x/reader-server.py"}
+print(u.server_argv(["/usr/bin/python3", "-u", "/x/reader-server.py"], w), u.server_argv(["python3.12", "/x/reader-server.py"], w),
+      u.server_argv(["vim", "/x/reader-server.py"], w), u.server_argv(["less", "-R", "/x/reader-server.py"], w), u.server_argv(["python3", "/x/other.py", "/x/reader-server.py"], w))' "$(dirname "$INSTALL")/lib" 2>&1)
+ok "17 the reader's pid: python running it = yes; vim, less, python with it as a later argument = no" '[ "$pv" = "True True False False False" ]' || echo "   $pv"
 
 echo "install-uninstall-test: $pass pass, $fail fail"; [ $fail = 0 ]

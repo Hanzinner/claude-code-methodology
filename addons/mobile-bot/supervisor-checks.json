@@ -16,8 +16,8 @@
       "severity": "human",
       "owner": "",
       "cmd": "systemctl is-active --quiet ccm-mobile-bot.service",
-      "only_if_exists": "/etc/systemd/system/ccm-mobile-bot.service",
-      "note": "the unit written by setup-mobile-bot.sh; a stopped bot means the phone cannot reach the agent"
+      "only_if_exists": "/etc/systemd/system/multi-user.target.wants/ccm-mobile-bot.service",
+      "note": "only once the unit is enabled (setup-mobile-bot.sh without --no-start, i.e. with a token): a bot installed asleep has no wants link and stays quiet; a stopped enabled bot means the phone cannot reach the agent"
     }
   ]
 }

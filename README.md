@@ -91,7 +91,7 @@ of ours is moved, not deleted, into one `ccm-uninstall-<time>` folder of your tr
 `~/.claude-trash`): the hooks, scripts, skills, add-ons, our hook entries in `settings.json`, our crontab block, the
 dashboard unit, the `~/.local/bin` links, the git-guard block in `~/.bashrc`, our state files. What stays, and the
 output says why for each: your memory, `methodology.conf`, your own `CLAUDE.md`, a code lesson or agent you changed,
-your own skills, agents and hooks, secrets that hold keys, backups, the workspace, your chats. Parts installed as root
+your own skills, agents and hooks (and their entries in `settings.json`), your reminders and own supervisor checks, secrets that hold keys, backups, the workspace, your chats. The web-search server it registered is removed from Claude Code. Parts installed as root
 are printed as the exact `sudo` commands (run for you only when the uninstall itself runs as root). A second
 `--uninstall` finds nothing and exits 0. The file side of it is `lib/ccm_uninstall.py`.
 
