@@ -155,9 +155,9 @@ already put the shared files into your working folder (`CCM_WORKSPACE`): `AGENTS
    with its own git repo) or `--no-code <Name>` (a folder in the shared one) creates the project files (roadmap,
    blockers, release settings) and the agents `<Name>-HQ` (the lead) and `<Name>-Dev`; [`project-work.md`](project-work.md) is the standard the team follows,
    [`dev-methodology.md`](dev-methodology.md) is what the agent that starts a project does. The release queue (a separate system
-   user merges into the main branch only after the tests pass; Linux, root) and the git wrapper (blocks
-   history-destroying commands in the shared folder) are installed by default; without root the release queue's
-   `sudo` line is in the installer's "Still needed from you". Not wanted: `./install.sh --without-releaser`,
+   user merges into the main branch only after the tests pass; Linux, root) comes with your first project:
+   `new_project.sh` turns it on (or prints the one `./install.sh --with-releaser` line when that needs sudo). The git
+   wrapper (blocks history-destroying commands in the shared folder) is installed by default; not wanted:
    `./install.sh --without-git-guard`.
 
 ## 5. What looks after the system (upkeep)
@@ -178,8 +178,8 @@ Runs from the crontab block the installer added; nothing to start by hand.
 - **A copy of your chats:** every night at 03:10 the Claude Code transcripts are copied to
   `~/.claude-backups/<date>/` (unchanged files share disk space). Nothing is deleted unless you enabled cleanup,
   then copies older than a year. The supervisor turns red if the copy is older than a day.
-  When your working folder is a git repo of its own, it is also committed every night at 04:00 (the installer sets
-  it up then; `--without-git-snapshot` leaves it out). Not a repo yet: `git init` there and run `./install.sh` again.
+  A nightly commit of your working folder at 04:00 (when it is a git repo of its own) comes with your first project
+  (`new_project.sh` turns it on), or now: `./install.sh --with-git-snapshot`.
 - **History of the mechanisms' code:** every 10 minutes the installed hooks and scripts are committed into a
   separate git (`~/.claude/mech.git`), so "what changed in this gate since yesterday" has an answer.
 - **Publishing a repo:** `scripts/public_gate.sh <dir>` refuses a push to anywhere public if the repo or any

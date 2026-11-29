@@ -32,8 +32,8 @@
 #   reader                       # document reader for the workspace (.md/.fb2 in the browser, 127.0.0.1:8001): started now and after a reboot (crontab, no root)
 #   session-hygiene              # daily: trim old tool outputs from large inactive chat files (only sessions the nightly chat backup holds as they are; text never touched)
 #   git-guard                    # a git wrapper first in PATH (~/.local/bin/git + a PATH block in ~/.bashrc): blocks destructive git in the shared workspace
-#   git-snapshot                 # daily auto-commit of the workspace (only when it is a git repo): every uncommitted change is saved
-#   releaser                     # release queue: a system user merges into master after gates; /etc/cron.d as root (Linux, root)
+#   git-snapshot                 # OFF by default (on: --with-git-snapshot, or the first project): daily auto-commit of the workspace (only when it is a git repo)
+#   releaser                     # OFF by default (on: --with-releaser, or the first project): release queue, a system user merges into master after gates; /etc/cron.d as root (Linux)
 #   system-packages              # poppler-utils, lynx, pandoc, ffmpeg (+ restic for offsite-backup) through apt-get, only the missing ones (root)
 #   --minimal                    # all of the --without-<part> at once: the core only (what a plain install did before)
 #   --no-cron                    # do not touch the crontab (also automatic for an install under a temp dir)
@@ -106,7 +106,12 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 # a fresh install: every part (none with --minimal); a re-run changes these below, once the install dir is known
-for p in $PARTS; do v=$(part_var "$p"); eval "[[ -n \"\${$v:-}\" ]] || $v=$(( MINIMAL ? 0 : 1 ))"; done
+# off on a fresh install, on with --with-<part>; scripts/new_project.sh turns them on with the first project
+DEFAULT_OFF="git-snapshot releaser"
+for p in $PARTS; do
+  v=$(part_var "$p"); d=$(( MINIMAL ? 0 : 1 )); case " $DEFAULT_OFF " in *" $p "*) d=0 ;; esac
+  eval "[[ -n \"\${$v:-}\" ]] || $v=$d"
+done
 part_on() { local v; v=$(part_var "$1"); eval "[[ \"\${$v}\" == 1 ]]"; }
 
 # ---- helpers -------------------------------------------------------------
@@ -327,9 +332,22 @@ part_present() {   # part_present <part>: its footprint from an install that did
     *) return 1 ;;
   esac
 }
+settings_names_target() {   # settings.json of the install dir has env.CLAUDE_METHODOLOGY_DIR = the install dir (an install of ours)
+  [[ -f "$TARGET/settings.json" ]] && py3 - "$TARGET/settings.json" "$TARGET" <<'PYSET2' 2>/dev/null
+import json, os, sys
+try:
+    d = (json.load(open(sys.argv[1], encoding="utf-8")).get("env") or {}).get("CLAUDE_METHODOLOGY_DIR", "")
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+n = lambda p: os.path.normpath(os.path.realpath(p)) if p else ""
+sys.exit(0 if d and n(d) == n(sys.argv[2]) else 1)
+PYSET2
+}
 if [[ $UNINSTALL -eq 0 && $MINIMAL -eq 0 ]]; then
   if [[ -f "$PARTS_FILE" ]]; then PARTS_FROM="the last install"
-  elif [[ -f "$TARGET/.methodology-installed/source" ]]; then PARTS_FROM="an install from before the parts were recorded"; fi
+  elif [[ -f "$TARGET/.methodology-installed/source" || -f "$TARGET/hooks/hook-safe.sh" ]] || settings_names_target; then
+    PARTS_FROM="an install from before the parts were recorded"   # source stamp: since 2026-11-16; older ones have our hooks
+  fi
   if [[ -n "$PARTS_FROM" ]]; then
     for p in $PARTS; do
       v=$(part_var "$p"); eval "said=\${SET_$v:-0}"; [[ $said == 1 ]] && continue
@@ -338,7 +356,8 @@ if [[ $UNINSTALL -eq 0 && $MINIMAL -eq 0 ]]; then
       case "$st" in
         on|waiting|skipped) eval "$v=1" ;;
         off) eval "$v=0" ;;
-        *) eval "$v=0"; NEW_PARTS="$NEW_PARTS $p" ;;   # new in this version, or never had: not added without a word
+        *) eval "$v=0"   # new in this version, or never had: not added without a word (the two off by default: their own line)
+           case " $DEFAULT_OFF " in *" $p "*) ;; *) NEW_PARTS="$NEW_PARTS $p" ;; esac ;;
       esac
     done
     say "Parts as on $PARTS_FROM (--with-<part> adds one, --without-<part> leaves one out)"
@@ -448,6 +467,12 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if command -v claude >/dev/null 2>&1 && ! { [[ $TEST_INSTALL -eq 1 ]] && ! is_temp "$HOME"; }; then
     mget=$(claude mcp get search 2>/dev/null) || mget=""
     if [[ -n "$mget" ]] && { grep -qF "$TARGET/mcp/search_mcp.py" <<<"$mget" || grep -qF "$TARGET_P/mcp/search_mcp.py" <<<"$mget"; }; then
+      ours_search=1
+    else ours_search=0; fi
+    # ours = our script AND the user scope we registered it in; a project/local entry is someone's own choice
+    if [[ $ours_search -eq 1 ]] && ! grep -qiE '^[[:space:]]*Scope:[[:space:]]*User' <<<"$mget"; then
+      echo "  left: the search server in Claude Code runs our search_mcp.py but is not in the user scope - remove it yourself if you want: claude mcp remove search"
+    elif [[ $ours_search -eq 1 ]]; then
       if [[ $DRY_RUN -eq 1 ]]; then echo "  would run: claude mcp remove --scope user search (the web-search server of this install)"
       elif claude mcp remove --scope user search >/dev/null 2>&1; then echo "  removed the web-search server from Claude Code (claude mcp remove --scope user search)"
       else warn "could not remove the search server: claude mcp remove --scope user search"; fi
@@ -468,6 +493,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   elif [[ $DRY_RUN -eq 1 ]]; then ok "dry run: $moved item(s) would go to $UNTRASH"
   else ok "uninstalled: $moved item(s) moved to $UNTRASH (take any of them back from there)"; fi
   echo "  Kept: your memory, methodology.conf, your own CLAUDE.md, skills, agents, hooks and lessons, your reminders and own supervisor checks, your secrets, backups, the workspace, the trash, your chats."
+  echo "  A later ./install.sh starts fresh, with every part: the record of the parts you chose went to the trash with .methodology-installed/."
   [[ $rc -eq 0 ]] || die "some files could not be moved (above)"
   exit 0
 fi
@@ -1457,8 +1483,10 @@ if [[ ${#SKIPPED[@]} -gt 0 ]]; then
   echo; say "Skipped on this machine:"
   for l in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "  - $l"; done
 fi
-off=""; for p in $PARTS; do part_on "$p" || case " $NEW_PARTS " in *" $p "*) ;; *) off="$off $p" ;; esac; done
+off=""; for p in $PARTS; do part_on "$p" || case " $NEW_PARTS $DEFAULT_OFF " in *" $p "*) ;; *) off="$off $p" ;; esac; done
 [[ -z "$off" ]] || echo "  (left out on request:$off)"
+laterp=""; for p in $DEFAULT_OFF; do part_on "$p" || laterp="$laterp --with-$p"; done
+[[ -z "$laterp" ]] || echo "  (the nightly workspace commit and the release queue come with your first project: scripts/new_project.sh turns them on; now: ./install.sh$laterp)"
 if [[ -n "$NEW_PARTS" ]]; then
   echo; say "Not added (new in this version, or not on your last install); each one only if you want it: ./install.sh --with-<part>"
   for p in $NEW_PARTS; do echo "  - $p"; done

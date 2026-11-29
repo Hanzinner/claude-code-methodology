@@ -139,6 +139,9 @@ if os.path.isfile(parts_file):
         if line.startswith("#") or "\t" not in line:
             continue
         name, state, detail = (line.rstrip("\n").split("\t") + ["", ""])[:3]
+        if state == "off" and name in ("git-snapshot", "releaser"):   # off by default; the first project turns them on
+            print(f"off  {name} (comes with the first project: scripts/new_project.sh; or ./install.sh --with-{name})")
+            continue
         if state == "off":
             print(f"off  {name} (left out: --without-{name})")
             continue

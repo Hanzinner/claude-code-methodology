@@ -33,7 +33,11 @@ done
 { echo "#!/bin/sh"; printf "T_DIR='%s'\n" "$T"; cat <<'EOF'
 echo "$*" >> "$T_DIR/claude.log"
 [ "$1" = --version ] && echo "9.9.9 (Claude Code)"
-if [ "$1 $2 $3" = "mcp get search" ]; then [ -f "$HOME/.claude/mcp/search_mcp.py" ] || exit 1; echo "    Args: $HOME/.claude/mcp/search_mcp.py"; fi
+if [ "$1 $2 $3" = "mcp get search" ]; then
+  [ -f "$HOME/.claude/mcp/search_mcp.py" ] || exit 1
+  if [ -e "$T_DIR/mcp-scope-local" ]; then echo "    Scope: Local config (private to you in this project)"; else echo "    Scope: User config (available in all your projects)"; fi
+  echo "    Args: $HOME/.claude/mcp/search_mcp.py"
+fi
 exit 0
 EOF
 } > "$B/claude"
@@ -121,6 +125,7 @@ ok "9 the dashboard: stopped through systemctl --user, its unit moved into the t
 ok "10 the removed things are in the trash: hooks, lib, add-ons, our CLAUDE.md.new, the git link, the old settings.json, our state" \
    '[ -f "$TR/.claude/hooks/hook-safe.sh" ] && [ -f "$TR/.claude/lib/ccm_conf.py" ] && [ -f "$TR/.claude/mobile-bot/bot.py" ] && [ -f "$TR/.claude/CLAUDE.md.new" ] && [ -L "$TR/.local/bin/git" ] && [ -f "$TR/.claude/settings.json.before-uninstall" ] && [ -d "$TR/.claude/supervisor" ] && [ -f "$TR/.config/claude-secrets/mobile-bot.env" ]'
 ok "9b the web-search server registered from this install is removed from Claude Code" 'grep -qx "mcp remove --scope user search" "$T/claude.log"'
+ok "9d the end says a later install starts fresh (the parts record went to the trash)" 'grep -q "A later ./install.sh starts fresh" <<<"$out"'
 ck=$(python3 -c 'import json,sys; print([c["name"] for c in json.load(open(sys.argv[1]))["checks"]])' "$C/supervisor/checks.json" 2>&1)
 ok "9c the person's reminder and their own supervisor check stay; ours are gone from checks.json" "[ \"\$ck\" = \"['my own check']\" ] && [ -f \"\$C/reminders/r1.json\" ]" || echo "   $ck"
 ok "11 the output says what stayed and why" 'grep -q "left: $C/code-pitfalls/shell.md — you changed it" <<<"$out" && grep -q "left: $C/hooks/mine.sh — not from this repo" <<<"$out" && grep -q "left: $C/CLAUDE.md — your own" <<<"$out"'
@@ -145,7 +150,10 @@ ok "15 ... and a second one is a no-op (rc=$rc)" '[ $rc = 0 ] && grep -q "nothin
 # ---- ~/.claude is a symlink (macOS: /var is /private/var): what a setup wrote by the resolved path is ours too ----
 H3="$T/home3"; mkdir -p "$H3" "$T/real3"; ln -s "$T/real3" "$H3/.claude"; : > "$T/crontab.txt"
 out=$(run "$H3" --user --yes --no-verify --name tester --workspace "$H3/ws" --timezone UTC); rc=$?
+touch "$T/mcp-scope-local"; : > "$T/claude.log"   # here the search server is a local-scope entry: not ours to remove
 out=$(run "$H3" --uninstall --user); rc2=$?
+ok "16b a search server in another scope than user is left, and the output says so" '! grep -q "mcp remove" "$T/claude.log" && grep -q "left: the search server in Claude Code runs our search_mcp.py but is not in the user scope" <<<"$out"'
+mv "${T:?}/mcp-scope-local" "$T/mcp-scope-local.done"
 ok "16 ~/.claude a symlink: install and uninstall exit 0; the git link, its .bashrc block, the dashboard unit are gone (rc=$rc/$rc2)" \
    '[ $rc = 0 ] && [ $rc2 = 0 ] && [ ! -e "$H3/.local/bin/git" ] && ! grep -q "ccm git-guard" "$H3/.bashrc" 2>/dev/null && [ ! -e "$H3/.config/systemd/user/ccm-dashboard.service" ] && [ ! -e "$T/real3/hooks/hook-safe.sh" ]'
 # the reader is stopped by its own command line only: an editor or pager with reader-server.py open is left alone
@@ -153,5 +161,18 @@ pv=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import ccm_uninsta
 print(u.server_argv(["/usr/bin/python3", "-u", "/x/reader-server.py"], w), u.server_argv(["python3.12", "/x/reader-server.py"], w),
       u.server_argv(["vim", "/x/reader-server.py"], w), u.server_argv(["less", "-R", "/x/reader-server.py"], w), u.server_argv(["python3", "/x/other.py", "/x/reader-server.py"], w))' "$(dirname "$INSTALL")/lib" 2>&1)
 ok "17 the reader's pid: python running it = yes; vim, less, python with it as a later argument = no" '[ "$pv" = "True True False False False" ]' || echo "   $pv"
+# macOS has no /proc: the pids come from `ps -axww -o pid=,command=`, where the framework Python is .../MacOS/Python
+cat > "$T/ps-probe.py" <<'PY'
+import os, subprocess, sys, types
+sys.path.insert(0, sys.argv[1]); import ccm_uninstall as u
+real_isdir = os.path.isdir
+os.path.isdir = lambda p: False if p == "/proc/self" else real_isdir(p)
+lines = ("  101 /Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python /x/reader-server.py\n"
+         "  102 /usr/bin/vim /x/reader-server.py\n  103 /opt/homebrew/bin/python3.12 -u /x/reader-server.py\n")
+subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=lines, returncode=0)
+u.cmd_pids(types.SimpleNamespace(paths=["/x/reader-server.py"]))
+PY
+pv=$(python3 "$T/ps-probe.py" "$(dirname "$INSTALL")/lib" 2>&1)
+ok "17b no /proc (macOS): a stand-in ps line - the framework Python and python3.12 are the reader, vim is not" '[ "$pv" = "101 103" ]' || echo "   $pv"
 
 echo "install-uninstall-test: $pass pass, $fail fail"; [ $fail = 0 ]

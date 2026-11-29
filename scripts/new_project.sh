@@ -190,3 +190,39 @@ fi
 echo "ok $P: $( (( own )) && echo "repo of its own" || echo "folder in the shared repo"), release.toml, ROADMAP, BLOCKERS; agents: ${agents[*]}"
 echo "Next for the lead $hq: put the gate command into release.toml and run: releaser.py approve $name. To bring an agent up, write its name as the first message of a chat."
 [[ -z "$SITE" ]] || echo "The projects page at $SITE picks up ROADMAP.md by itself."
+
+# The first project brings the two parts a fresh install leaves off: the nightly commit of the workspace (git-snapshot)
+# and the release queue (releaser: a system user, a root cron). Recorded in <install dir>/.methodology-installed/parts;
+# when either is not on, the installer the system came from (source: repo=, scope=, project=) is run again with
+# --with-<part> - here when that needs no password (root, or sudo that asks none), else the one command is printed.
+# Under tests (CCM_TEST=1) it is only printed. No source stamp (this copy is not an install): nothing to do.
+# the installer below copies this very file again: bash reads a script as it runs, so the function is parsed whole first
+# and the call and the exit sit on one line - nothing after them is read from the rewritten file
+first_project_parts() {
+    INST=$(cd "$HERE/.." && pwd); PF="$INST/.methodology-installed/parts"; SRC="$INST/.methodology-installed/source"
+    if [[ -f "$SRC" ]]; then
+        want=()
+        for part in git-snapshot releaser; do
+            st=""; [[ -f "$PF" ]] && st=$(awk -F'\t' -v p="$part" '$1 == p { print $2; exit }' "$PF")
+            case "$st" in on|waiting|skipped) ;; *) want+=("--with-$part") ;; esac
+        done
+        src_repo=$(sed -n 's/^repo=//p' "$SRC" | head -n 1); src_scope=$(sed -n 's/^scope=//p' "$SRC" | head -n 1)
+        src_proj=$(sed -n 's/^project=//p' "$SRC" | head -n 1)
+        if [[ ${#want[@]} -gt 0 && -n "$src_repo" && -f "$src_repo/install.sh" ]]; then
+            where=(--user); [[ "$src_scope" == project && -n "$src_proj" ]] && where=(--project "$src_proj")
+            cmd=(bash "$src_repo/install.sh" "${where[@]}" --yes ${want[@]+"${want[@]}"})
+            line=$(printf '%q ' "${cmd[@]}"); line=${line% }
+            if [[ "${CCM_TEST:-}" == 1 ]]; then
+                echo "First project: the nightly workspace commit and the release queue come with it; would run: $line"
+            elif [[ "$(id -u)" == 0 ]] || { command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; }; then
+                echo "First project: turning on the nightly workspace commit and the release queue: $line"
+                LOG="$HOME/.claude/logs/new-project-install.log"; mkdir -p "$HOME/.claude/logs"
+                if "${cmd[@]}" > "$LOG" 2>&1; then echo "  done (log: $LOG)"
+                else echo "  it did not finish (log: $LOG); run it yourself: $line"; fi
+            else
+                echo "First project: the nightly workspace commit and the release queue come with it. Turn them on (sudo asks once, for the release queue): $line"
+            fi
+        fi
+    fi
+}
+first_project_parts; exit 0

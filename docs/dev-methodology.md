@@ -16,7 +16,7 @@ Do not ask how many agents; you propose positions in step 3.
 ## 2. Create it
 
 - Code: `scripts/new_project.sh --own-repo --profile web|game|tool <Name>` — a project with code always gets
-  its own repo (and the release queue, if it is installed: `./install.sh` puts it in by default on Linux with root).
+  its own repo (and the release queue: `new_project.sh` turns it on with the first project, or prints the `./install.sh --with-releaser` line).
 - No code: `scripts/new_project.sh --no-code <Name>` — a folder in the shared workspace.
 - A contribution to someone else's open-source project: `--no-code` plus a clone of the upstream for the code; the release is a pull request the author accepts (project-work 4.7).
 

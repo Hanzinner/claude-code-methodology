@@ -51,4 +51,17 @@ touch "$R/PROJECT-WORK.md" "$R/CODING-STANDARD.md"
 rc=$(envs bash "$NP" --no-code Team > "$T/out" 2>&1; echo $?); ok "13 team docs in the workspace, no key -> both agents watch them, briefing points to them, lead knows it is the lead" '[ "$rc" = 0 ] && ( for a in Team-HQ Team-Dev; do grep -qx PROJECT-WORK.md "$R/Agents/$a/.watchlist" && grep -qx CODING-STANDARD.md "$R/Agents/$a/.watchlist" && grep -q "^> Read first: .*ROADMAP.md, .*PROJECT-WORK.md (the CORE first)" "$R/Agents/$a/briefing.md" || exit 1; done ) 2>/dev/null && grep -q "talks to the operator about its plan, priorities and team" "$R/Agents/Team-HQ/briefing.md" && grep -q "takes tasks from the lead Team-HQ" "$R/Agents/Team-Dev/briefing.md"'
 rc=$(envs CCM_PROJECT_WATCH_DOCS=none bash "$NP" --no-code Quiet > "$T/out" 2>&1; echo $?); ok "13b CCM_PROJECT_WATCH_DOCS=none -> no .watchlist, briefing still points to the docs" '[ "$rc" = 0 ] && [ ! -e "$R/Agents/Quiet-HQ/.watchlist" ] && grep -q "PROJECT-WORK.md" "$R/Agents/Quiet-HQ/briefing.md"'
 rm "$R/PROJECT-WORK.md" "$R/CODING-STANDARD.md"
+# the first project brings git-snapshot and the releaser: an install dir of its own (source stamp + parts file) and a
+# stand-in installer that only logs; under CCM_TEST=1 the one command is printed, never run
+I="$T/inst"; mkdir -p "$I/scripts" "$I/.methodology-installed" "$T/src"; cp "$NP" "$I/scripts/new_project.sh"; ln -s "$HERE/../lib" "$I/lib"
+printf '#!/bin/sh\necho "$*" >> "%s/installer.calls"\n' "$T" > "$T/src/install.sh"
+printf 'repo=%s\nscope=user\n' "$T/src" > "$I/.methodology-installed/source"
+printf 'git-snapshot\toff\t\nreleaser\toff\t\nreader\ton\t\n' > "$I/.methodology-installed/parts"
+rc=$(envs CCM_TEST=1 bash "$I/scripts/new_project.sh" --no-code First > "$T/out" 2>&1; echo $?)
+ok "14 first project, both parts off: the one install command with --with-git-snapshot --with-releaser, not run under tests (rc=$rc)" \
+   '[ "$rc" = 0 ] && grep -q "would run: bash .*/src/install.sh --user --yes --with-git-snapshot --with-releaser" "$T/out" && [ ! -e "$T/installer.calls" ]'
+printf 'git-snapshot\ton\t\nreleaser\twaiting\troot\n' > "$I/.methodology-installed/parts"
+rc=$(envs CCM_TEST=1 bash "$I/scripts/new_project.sh" --no-code Second > "$T/out" 2>&1; echo $?)
+ok "14b both already in (on / waiting for root): no install line (rc=$rc)" '[ "$rc" = 0 ] && ! grep -q "First project:" "$T/out"'
+rc=$(run --no-code NoStamp); ok "14c a copy that is not an install (no source stamp): no install line" '[ "$rc" = 0 ] && ! grep -q "First project:" "$T/out"'
 echo "new-project: $pass pass, $fail fail"; [ $fail = 0 ]

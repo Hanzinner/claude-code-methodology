@@ -40,7 +40,7 @@ export CCM_CRONTAB="$T/fake/crontab" CCM_SYSTEMCTL="$T/fake/systemctl" CCM_LOGIN
 # inst <name> <flags...>: a fresh HOME whose workspace is a git repo (so git-snapshot has something to snapshot)
 inst() {
   local h="$T/$1"; shift; mkdir -p "$h/ws"; git -C "$h/ws" init -q
-  HOME="$h" PATH="$B" CRONFILE="$h.cron" "$BASH" "$INSTALL" --user --yes --no-verify --name tester --workspace "$h/ws" --timezone UTC "$@" </dev/null > "$h.out" 2>&1
+  HOME="$h" PATH="$B" CRONFILE="$h.cron" "$BASH" "$INSTALL" --user --yes --no-verify --name tester --workspace "$h/ws" --timezone UTC ${WITH2:-} "$@" </dev/null > "$h.out" 2>&1
 }
 # has <part> <home>: the part's footprint is there (files, crontab line, setup step)
 has() {
@@ -55,7 +55,7 @@ has() {
     session-hygiene) [ -f "$C/addons/session-hygiene/session-hygiene.py" ] && grep -q "session_hygiene" "$h.cron" ;;
     git-guard)       [ -L "$h/.local/bin/git" ] && grep -q "ccm git-guard" "$h/.bashrc" 2>/dev/null ;;
     git-snapshot)    grep -q "daily-git-snapshot.sh" "$h.cron" ;;
-    releaser)        grep -q "release queue" "$h.out" ;;
+    releaser)        grep -q "release queue (system user" "$h.out" ;;
     system-packages) grep -q "System packages" "$h.out" ;;
   esac
 }
@@ -72,12 +72,14 @@ gone() {
     session-hygiene) [ ! -e "$C/addons/session-hygiene" ] && ! grep -q "session_hygiene" "$h.cron" ;;
     git-guard)       [ ! -e "$h/.local/bin/git" ] && ! grep -q "ccm git-guard" "$h/.bashrc" 2>/dev/null ;;
     git-snapshot)    ! grep -q "daily-git-snapshot.sh" "$h.cron" ;;
-    releaser)        ! grep -q "release queue" "$h.out" ;;
+    releaser)        ! grep -q "release queue (system user" "$h.out" ;;
     system-packages) ! grep -q "System packages" "$h.out" ;;
   esac
 }
 PARTS="mobile-bot offsite-backup agent-browser net-change dashboard reader session-hygiene git-guard git-snapshot releaser system-packages"
 
+# the whole system: every part, the two that are off by default (git-snapshot, releaser) asked for; --without wins over them
+WITH2="--with-git-snapshot --with-releaser"
 inst all; rc=$?
 for p in $PARTS; do out=$(cat "$T/all.out"); ok "0 control: the default install has $p (rc=$rc)" "[ $rc = 0 ] && has $p all"; done
 for p in $PARTS; do
@@ -91,6 +93,9 @@ inst with-old --with-reader --with-mobile-bot; rc=$?; out=$(cat "$T/with-old.out
 ok "the old --with-<part> flags are still accepted (rc=$rc)" '[ $rc = 0 ] && has reader with-old && has mobile-bot with-old'
 inst both --with-reader --without-reader; rc=$?; out=$(cat "$T/both.out")
 ok "--without wins over --with in any order (rc=$rc)" '[ $rc = 0 ] && gone reader both'
+WITH2=""; inst plain; rc=$?; out=$(cat "$T/plain.out")
+ok "a plain install: git-snapshot and the releaser are off (recorded off), every other part is in, the end says they come with the first project (rc=$rc)" \
+   '[ $rc = 0 ] && gone git-snapshot plain && gone releaser plain && grep -q "^git-snapshot	off" "$T/plain/.claude/.methodology-installed/parts" && grep -q "^releaser	off" "$T/plain/.claude/.methodology-installed/parts" && has reader plain && has git-guard plain && grep -q "come with your first project" "$T/plain.out"'
 out=$(HOME="$T/x" PATH="$B" "$BASH" "$INSTALL" --without-nothing 2>&1); rc=$?
 ok "an unknown --without-<name> is refused (rc=$rc)" '[ $rc = 2 ] && grep -q "unknown flag: --without-nothing" <<<"$out"'
 

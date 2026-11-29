@@ -483,7 +483,8 @@ def cmd_cron_strip(a):
 def server_argv(argv, want):
     """the reader server itself: a Python started with the script as its first non-option argument, as install.sh and
     the @reboot line start it - not an editor or a pager that has the same file open"""
-    if not argv or not re.match(r"^python[0-9.]*(\.exe)?$|^py(\.exe)?$", os.path.basename(argv[0])):
+    # macOS: the framework Python shows as .../Python.app/Contents/MacOS/Python; Windows: python.exe, py.exe
+    if not argv or not re.match(r"^python[0-9.]*(\.exe)?$|^py(\.exe)?$", os.path.basename(argv[0]).lower()):
         return False
     rest = [x for x in argv[1:] if x]
     while rest and rest[0].startswith("-"):

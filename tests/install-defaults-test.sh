@@ -85,8 +85,8 @@ need=$(sed -n '/Still needed from you/,/^$/p' <<<"$out")
 ok "5 \"Still needed from you\": the bot token, the storage keys, the search keys - each with its file" \
    'grep -q "a Telegram bot token .*→ .*mobile-bot.env .*→ the phone bot" <<<"$need" && grep -q "a storage account .*→ .*restic.env .*→ the hourly encrypted offsite backup" <<<"$need" && grep -q "Tavily and/or Exa API key .*→ .*search.env .*→ web search" <<<"$need"'
 skp=$(sed -n '/Skipped on this machine/,/^$/p' <<<"$out")
-ok "6 \"Skipped on this machine\": the root parts (a test install runs nothing as root), the engine download, git-snapshot (no repo)" \
-   'grep -q "agent-browser engine — a temp dir: no downloads" <<<"$skp" && grep -q "git-snapshot .* is not a git repo of its own" <<<"$skp" && { [ $LINUX = 0 ] || { grep -q "net-change .*nothing run as root\|net-change — no systemd" <<<"$skp" && grep -q "releaser .*nothing run as root" <<<"$skp"; }; }'
+ok "6 \"Skipped on this machine\": the root parts (a test install runs nothing as root), the engine download; git-snapshot and the releaser are off by default and come with the first project" \
+   'grep -q "agent-browser engine — a temp dir: no downloads" <<<"$skp" && ! grep -q "^  - .*\(git-snapshot\|releaser\)" <<<"$skp" && { [ $LINUX = 0 ] || grep -q "net-change .*nothing run as root\|net-change — no systemd" <<<"$skp"; } && grep -q "come with your first project: scripts/new_project.sh turns them on; now: ./install.sh --with-git-snapshot --with-releaser" <<<"$out" && ! grep -q "release queue (system user" <<<"$out"'
 ok "7 nothing ran as root, nothing was downloaded, nothing started: no engine, no unit, no reader log" \
    '[ ! -e "$C/addons/agent-browser/engine" ] && [ ! -e "$H1/.config/systemd" ] && [ ! -e "$C/logs/reader.log" ]'
 ok "8 the two quota/deleting questions stayed No: no cleanup, no consolidation line in the crontab" \
@@ -96,7 +96,7 @@ ok "9 the crontab (stand-in) has the reader @reboot line and the session-hygiene
 out=$(HOME="$H1" PATH="$T/bin" python3 "$REPO/check-install.py" --user 2>&1); rc=$?
 ok "10 check-install.py: exit 0, \"0 missing or broken\"" '[ $rc = 0 ] && grep -q " 0 missing or broken$" <<<"$out"'
 ok "11 ... the waiting parts are ok with what they wait for, the skipped ones listed, not counted" \
-   'grep -q "^ok   mobile-bot (waiting for a Telegram bot token" <<<"$out" && grep -q "^ok   offsite-backup (waiting for storage keys" <<<"$out" && grep -q "^skip agent-browser — " <<<"$out" && grep -q "^skip git-snapshot — " <<<"$out" && grep -q "^ok   git-guard$" <<<"$out"'
+   'grep -q "^ok   mobile-bot (waiting for a Telegram bot token" <<<"$out" && grep -q "^ok   offsite-backup (waiting for storage keys" <<<"$out" && grep -q "^skip agent-browser — " <<<"$out" && grep -q "^off  git-snapshot (comes with the first project" <<<"$out" && grep -q "^off  releaser (comes with the first project" <<<"$out" && grep -q "^ok   git-guard$" <<<"$out"'
 # a token given later: the part waits no more
 tk=TELEGRAM_BOT_TOKEN; printf '%s=%s\nALLOWED_TG_USERS=42\n' "$tk" "123:abc" > "$H1/.config/claude-secrets/mobile-bot.env"   # a stand-in value
 out=$(HOME="$H1" PATH="$T/bin" python3 "$REPO/check-install.py" --user 2>&1)
@@ -132,7 +132,7 @@ ok "17 ... no add-on, no mobile-bot, no git wrapper, no ~/.bashrc, no bot secret
 ok "18 ... the crontab is the core block only (no reader, session-hygiene, snapshot, cleanup, consolidation lines)" \
    'grep -q "remind.py" "$T/crontab.txt" && ! grep -q "reader-server\|session_hygiene\|daily-git-snapshot\|--clean\|memory_consolidation" "$T/crontab.txt"'
 ok "19 ... no root step, no package step, every part listed as left out" \
-   '! grep -q "would run as root\|System packages\|release queue" <<<"$out" && grep -q "(left out on request: mobile-bot offsite-backup agent-browser net-change dashboard reader session-hygiene git-guard git-snapshot releaser system-packages)" <<<"$out"'
+   '! grep -q "would run as root\|System packages\|release queue (system user" <<<"$out" && grep -q "(left out on request: mobile-bot offsite-backup agent-browser net-change dashboard reader session-hygiene git-guard system-packages)" <<<"$out"'
 # the same tree as the default install minus exactly the parts: nothing else changed between the two
 strip() { sed -e "s#^\\(.\\) ./#\\1 #" | grep -v -e ' \.claude/addons' -e ' \.claude/mobile-bot' -e ' \.claude/scripts/backup' -e ' \.local/bin/git ' \
   -e ' \.local/bin/git$' -e ' \.bashrc' -e 'claude-secrets/mobile-bot.env' -e 'claude-secrets/restic.env.template' -e ' ws' -e ' \.claude/supervisor' \
@@ -163,20 +163,4 @@ ok "25 --dry-run over an installed HOME: exit 0, every file byte for byte the sa
 R="$H1/.claude/supervisor/checks.json"
 ok "26 the bot's service check waits for the enabled unit (multi-user.target.wants), not for the unit file" \
    '[ $LINUX = 0 ] || { grep -q "multi-user.target.wants/ccm-mobile-bot.service" "$R" && ! grep -q "\"/etc/systemd/system/ccm-mobile-bot.service\"" "$R"; }'
-H6="$T/h6"; mkdir -p "$H6"; : > "$T/crontab.txt"
-out=$(inst "$H6" --yes --no-verify --without-reader --without-git-guard); rc=$?
-out=$(inst "$H6" --yes --no-verify); rc=$?
-ok "27 a re-run with no flags (what /update runs) keeps --without-reader --without-git-guard out (rc=$rc)" \
-   '[ $rc = 0 ] && [ ! -e "$H6/.claude/addons/reader" ] && [ ! -e "$H6/.local/bin/git" ] && ! grep -q reader-server "$T/crontab.txt" && [ -d "$H6/.claude/addons/dashboard" ] && grep -q "^reader	off" "$H6/.claude/.methodology-installed/parts" && grep -q "Parts as on the last install" <<<"$out"'
-out=$(inst "$H6" --yes --no-verify --with-reader); rc=$?
-ok "28 ... --with-reader on a later run puts the reader in, the git guard stays out (rc=$rc)" \
-   '[ $rc = 0 ] && [ -d "$H6/.claude/addons/reader" ] && [ ! -e "$H6/.local/bin/git" ] && grep -q "^reader	on\|^reader	skipped" "$H6/.claude/.methodology-installed/parts"'
-mkdir -p "$T/old"; mv "$H6/.claude/.methodology-installed/parts" "$T/old/parts"   # an install from before parts were recorded
-out=$(inst "$H6" --yes --no-verify); rc=$?; added=$(sed -n '/Not added/,/^$/p' <<<"$out")
-ok "29 an older install (a source stamp, no parts file): the parts already there stay, the others are named, not added (rc=$rc)" \
-   '[ $rc = 0 ] && [ -d "$H6/.claude/addons/reader" ] && [ -d "$H6/.claude/addons/dashboard" ] && [ ! -e "$H6/.local/bin/git" ] && grep -q "  - git-guard" <<<"$added" && grep -q "^git-guard	off" "$H6/.claude/.methodology-installed/parts"'
-H7="$T/h7"; mkdir -p "$H7"
-out=$(inst "$H7" --yes --no-verify --minimal); out=$(inst "$H7" --yes --no-verify); rc=$?
-ok "30 --minimal, then a plain re-run: still the core only (rc=$rc)" '[ $rc = 0 ] && [ ! -e "$H7/.claude/addons" ] && [ ! -e "$H7/.claude/mobile-bot" ] && [ ! -e "$H7/.local/bin/git" ]'
-
 echo "install-defaults-test: $pass pass, $fail fail"; [ $fail = 0 ]
